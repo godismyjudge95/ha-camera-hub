@@ -141,8 +141,7 @@ def _resources(hass_storage: dict[str, Any], urls: list[str]) -> None:
         "key": "lovelace_resources",
         "data": {
             "items": [
-                {"id": f"id{index}", "type": "module", "url": url}
-                for index, url in enumerate(urls)
+                {"id": f"id{index}", "type": "module", "url": url} for index, url in enumerate(urls)
             ]
         },
     }
