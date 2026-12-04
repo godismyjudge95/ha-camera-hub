@@ -1,11 +1,13 @@
-import { LitElement, css, html } from "lit";
+import { LitElement, css, html, nothing } from "lit";
 
 import { isCameraOffline, snapshotUrl } from "../api/snapshot";
 import type { HomeAssistant, HubCamera } from "../ha-types";
+import { pinnedCameras } from "../pins";
 import { tokens } from "../styles";
 
 // Small still images of every camera. A tap selects the camera for the main
-// view.
+// view; the pin button on a tile pins or unpins the camera. With two or more
+// pinned cameras, the first tile shows them together in the grid.
 export class TileRail extends LitElement {
   static override properties = {
     hass: { attribute: false },
@@ -13,6 +15,8 @@ export class TileRail extends LitElement {
     selected: { attribute: false },
     refresh: { attribute: false },
     alerting: { attribute: false },
+    pinned: { attribute: false },
+    gridShown: { attribute: false },
   };
 
   declare hass: HomeAssistant;
@@ -22,41 +26,72 @@ export class TileRail extends LitElement {
   declare refresh: number;
   // Frigate names of the cameras with an alert going on now.
   declare alerting: Set<string>;
+  // Entity ids of the pinned cameras, in pin order.
+  declare pinned: string[];
+  // The main view shows the pinned grid.
+  declare gridShown: boolean;
 
   constructor() {
     super();
     this.cameras = [];
     this.refresh = 0;
     this.alerting = new Set();
+    this.pinned = [];
+    this.gridShown = false;
   }
 
-  private select(entityId: string): void {
-    this.dispatchEvent(
-      new CustomEvent("camera-select", { detail: entityId, bubbles: true, composed: true }),
-    );
+  private send(type: string, entityId?: string): void {
+    this.dispatchEvent(new CustomEvent(type, { detail: entityId, bubbles: true, composed: true }));
+  }
+
+  private image(camera: HubCamera) {
+    const offline = isCameraOffline(this.hass, camera.entity_id);
+    return offline
+      ? html`<span class="offline">Offline</span>`
+      : html`<img src=${snapshotUrl(this.hass, camera.entity_id, this.refresh)} alt="" loading="lazy" />`;
+  }
+
+  private renderGridTile() {
+    const cameras = pinnedCameras(this.pinned, this.cameras);
+    if (cameras.length < 2) return nothing;
+    return html`
+      <div class="tile ${this.gridShown ? "selected" : ""}">
+        <button class="select" @click=${() => this.send("grid-select")}>
+          <span class="name">Pinned</span>
+          <span class="image mosaic">${cameras.slice(0, 4).map((camera) => this.image(camera))}</span>
+        </button>
+      </div>
+    `;
   }
 
   override render() {
     return html`
       <div class="rail">
+        ${this.renderGridTile()}
         ${this.cameras.map((camera) => {
-          const offline = isCameraOffline(this.hass, camera.entity_id);
-          const image = offline ? undefined : snapshotUrl(this.hass, camera.entity_id, this.refresh);
+          const pinned = this.pinned.includes(camera.entity_id);
+          const selected = camera.entity_id === this.selected && !this.gridShown;
           return html`
-            <button
-              class="tile ${camera.entity_id === this.selected ? "selected" : ""}"
-              @click=${() => this.select(camera.entity_id)}
-            >
-              <span class="name">${camera.name}</span>
-              <span class="image">
-                ${this.alerting.has(camera.frigate_name)
-                  ? html`<span class="alert" title="Alert now"><ha-icon icon="mdi:walk"></ha-icon></span>`
-                  : ""}
-                ${image
-                  ? html`<img src=${image} alt="" loading="lazy" />`
-                  : html`<span class="offline">${offline ? "Offline" : ""}</span>`}
-              </span>
-            </button>
+            <div class="tile ${selected ? "selected" : ""}">
+              <button class="select" @click=${() => this.send("camera-select", camera.entity_id)}>
+                <span class="name">${camera.name}</span>
+                <span class="image">
+                  ${this.alerting.has(camera.frigate_name)
+                    ? html`<span class="alert" title="Alert now"><ha-icon icon="mdi:walk"></ha-icon></span>`
+                    : ""}
+                  ${this.image(camera)}
+                </span>
+              </button>
+              <button
+                class="pin ${pinned ? "on" : ""}"
+                aria-label=${pinned ? `Unpin ${camera.name}` : `Pin ${camera.name}`}
+                title=${pinned ? "Unpin" : "Pin"}
+                aria-pressed=${pinned}
+                @click=${() => this.send("pin-toggle", camera.entity_id)}
+              >
+                <ha-icon icon=${pinned ? "mdi:pin" : "mdi:pin-outline"}></ha-icon>
+              </button>
+            </div>
           `;
         })}
       </div>
@@ -75,9 +110,14 @@ export class TileRail extends LitElement {
         gap: var(--ch-gap);
       }
       .tile {
+        position: relative;
+        min-width: 0;
+      }
+      .select {
         display: flex;
         flex-direction: column;
         gap: 6px;
+        width: 100%;
         padding: 0;
         border: 0;
         background: none;
@@ -87,7 +127,7 @@ export class TileRail extends LitElement {
         cursor: pointer;
         touch-action: manipulation;
       }
-      .tile:active .image {
+      .select:active .image {
         transform: scale(0.97);
       }
       .name {
@@ -123,6 +163,38 @@ export class TileRail extends LitElement {
         height: 100%;
         object-fit: cover;
         display: block;
+      }
+      .mosaic {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        grid-auto-rows: 1fr;
+        gap: 2px;
+      }
+      .mosaic img,
+      .mosaic .offline {
+        position: static;
+        min-height: 0;
+      }
+      /* Over the bottom right corner of the still. */
+      .pin {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.55);
+        color: var(--ch-text);
+        cursor: pointer;
+        touch-action: manipulation;
+        --mdc-icon-size: 18px;
+      }
+      .pin.on {
+        background: var(--ch-accent);
       }
       .alert {
         position: absolute;

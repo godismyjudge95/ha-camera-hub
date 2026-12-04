@@ -30,12 +30,17 @@ notifications for Frigate's person alerts.
   part, then the clip downloads as an MP4. In rewind and in the clip player,
   the download button saves a clip of 30 seconds to 15 minutes from the play
   position, or the alert's clip.
-- The card returns to its default camera when nobody touches it. The pin
-  button keeps the camera on screen until you tap it again or reload.
+- Pin cameras with the pin button on a tile or under the video. Two or more
+  pinned cameras play together in a grid, each on its detect stream unless
+  its cell is wider than 960 px. A tap on a cell shows that camera alone;
+  the "Pinned" tile shows the grid again. Each device remembers its pins.
+- The card returns to the pinned cameras (or, without pins, to its default
+  camera) when nobody touches it.
 - Pauses of the notifications, per zone. On a tablet they open from the
   "Phone alerts" button next to the recent alerts.
 - On a tablet, "Hide" folds the camera grid into a narrow button at the edge,
-  so the main video gets more room. Each device remembers it.
+  and the recent alerts into a narrow bar under the video, so the video gets
+  more room. Each device remembers it.
 - A doorbell screen over every card when the doorbell rings or a person comes
   to the door.
 

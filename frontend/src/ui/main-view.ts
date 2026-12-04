@@ -66,7 +66,6 @@ export class MainView extends LitElement {
     camera: { attribute: false },
     snapshotRefresh: { attribute: false },
     timelineOpen: { attribute: false },
-    pinnable: { attribute: false },
     pinned: { attribute: false },
     statuses: { state: true },
     shown: { state: true },
@@ -97,8 +96,7 @@ export class MainView extends LitElement {
   declare snapshotRefresh: number;
   // The card shows the timeline; the rewind button shows it as on.
   declare timelineOpen: boolean;
-  // The card's idle return can be paused; the view shows and toggles it.
-  declare pinnable: boolean;
+  // The camera is pinned; the view shows it and toggles it.
   declare pinned: boolean;
   // One status per live video element.
   declare statuses: [PlayerStatus, PlayerStatus];
@@ -499,7 +497,11 @@ export class MainView extends LitElement {
         this.ptzOpen = !this.ptzOpen;
         break;
       case "pin":
-        this.dispatchEvent(new CustomEvent("pin-toggle", { bubbles: true, composed: true }));
+        if (this.camera) {
+          this.dispatchEvent(
+            new CustomEvent("pin-toggle", { detail: this.camera.entity_id, bubbles: true, composed: true }),
+          );
+        }
         break;
       case "snapshot":
         void this.saveStill();
@@ -716,7 +718,7 @@ export class MainView extends LitElement {
               </span>`
             : html`<span class="badge recording"><ha-icon icon="mdi:history"></ha-icon>${clock}</span>`}
           <span class="name">${camera?.name ?? ""}</span>
-          ${this.pinned ? html`<ha-icon class="pinned" icon="mdi:pin" title="Staying on this camera"></ha-icon>` : nothing}
+          ${this.pinned ? html`<ha-icon class="pinned" icon="mdi:pin" title="Pinned"></ha-icon>` : nothing}
           ${this.zoom.scale > 1
             ? html`<button class="zoom-chip" aria-label="Show the whole picture" @click=${() => this.zoomPan?.reset()}>
                 ${this.zoom.scale.toFixed(1)}×<ha-icon icon="mdi:close"></ha-icon>
@@ -748,7 +750,6 @@ export class MainView extends LitElement {
             .talk=${live ? this.talkState() : undefined}
             .ptz=${live && (camera?.ptz ?? false)}
             .ptzOpen=${this.ptzOpen}
-            .pinnable=${this.pinnable}
             .pinned=${this.pinned}
             .recording=${this.recording !== undefined && this.recording.end === undefined}
             .saveOpen=${this.savePanelOpen}

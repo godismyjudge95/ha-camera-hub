@@ -1,11 +1,22 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 
 import { getHubConfig } from "./api/ha";
+import {
+  ALERTS_COLLAPSED_KEY,
+  PINNED_KEY,
+  RAIL_COLLAPSED_KEY,
+  readFlag,
+  readList,
+  writeFlag,
+  writeList,
+} from "./device-prefs";
 import type { HomeAssistant, HubCamera, HubConfig, HubZone } from "./ha-types";
 import { IdleTimer } from "./idle";
+import { pinnedCameras, togglePin } from "./pins";
 import { ReviewStore } from "./review-store";
 import type { Review } from "./reviews";
 import { tokens } from "./styles";
+import "./ui/camera-grid";
 import "./ui/clip-modal";
 import "./ui/clips-strip";
 import "./ui/doorbell-overlay";
@@ -47,26 +58,6 @@ type LoadState =
   | { state: "ready"; config: HubConfig }
   | { state: "error"; message: string };
 
-const RAIL_KEY = "camera-hub-rail-collapsed";
-
-// Browser storage can be missing or blocked (private windows, some web
-// views); the grid is then simply open.
-function readRailCollapsed(): boolean {
-  try {
-    return localStorage.getItem(RAIL_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeRailCollapsed(collapsed: boolean): void {
-  try {
-    localStorage.setItem(RAIL_KEY, collapsed ? "1" : "0");
-  } catch {
-    // Not remembered; it still works for this page.
-  }
-}
-
 // After an update, a browser or app can still run the old card from its
 // cache. A reload fetches the page that loads the new card. It runs at most
 // once per version, so a cache that keeps the old card cannot cause a loop.
@@ -99,18 +90,25 @@ export class CameraHubCard extends LitElement {
     timelineOpen: { state: true },
     playbackPosition: { state: true },
     pinned: { state: true },
+    gridOpen: { state: true },
     railCollapsed: { state: true },
+    alertsCollapsed: { state: true },
     pausesOpen: { state: true },
   };
 
   declare hass: HomeAssistant;
   declare load: LoadState;
-  // The user pinned the camera on screen: no return to the default camera
-  // until they unpin it. It lasts until the page reloads.
-  declare pinned: boolean;
+  // Entity ids of the cameras pinned on this device (see pins.ts). Each
+  // device remembers them.
+  declare pinned: string[];
+  // The main view shows the pinned cameras together. It needs two or more.
+  declare gridOpen: boolean;
   // Tablet: the camera grid is folded into a narrow button. Each device
   // remembers it.
   declare railCollapsed: boolean;
+  // Tablet: the recent alerts are folded into a narrow bar, so the video
+  // gets more height. Each device remembers it.
+  declare alertsCollapsed: boolean;
   // Tablet: the panel to pause phone notifications is open.
   declare pausesOpen: boolean;
   // The camera in the main view.
@@ -133,7 +131,7 @@ export class CameraHubCard extends LitElement {
 
   private cardConfig: CardConfig = { type: "custom:camera-hub-card" };
   private loadStarted = false;
-  private readonly idle = new IdleTimer(() => this.selectDefault());
+  private readonly idle = new IdleTimer(() => this.showHome());
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private shiftTimer?: ReturnType<typeof setInterval>;
   private readonly reviewStore = new ReviewStore();
@@ -145,8 +143,10 @@ export class CameraHubCard extends LitElement {
   constructor() {
     super();
     this.load = { state: "loading" };
-    this.pinned = false;
-    this.railCollapsed = readRailCollapsed();
+    this.pinned = readList(PINNED_KEY);
+    this.gridOpen = false;
+    this.railCollapsed = readFlag(RAIL_COLLAPSED_KEY);
+    this.alertsCollapsed = readFlag(ALERTS_COLLAPSED_KEY);
     this.pausesOpen = false;
     this.snapshotRefresh = Date.now();
     this.reviewsRevision = 0;
@@ -159,13 +159,9 @@ export class CameraHubCard extends LitElement {
     // Any touch on the card counts as activity, also on controls that stop
     // the event from bubbling further.
     this.addEventListener("pointerdown", () => this.idle.restart(), { capture: true });
-    this.addEventListener("pin-toggle", () => {
-      this.pinned = !this.pinned;
-      this.idle.hold(this.pinned);
-    });
-    this.addEventListener("camera-select", (event) => {
-      this.selected = (event as CustomEvent<string>).detail;
-    });
+    this.addEventListener("pin-toggle", (event) => this.togglePin((event as CustomEvent<string>).detail));
+    this.addEventListener("camera-select", (event) => this.selectCamera((event as CustomEvent<string>).detail));
+    this.addEventListener("grid-select", () => (this.gridOpen = true));
     this.addEventListener("clip-open", (event) => this.onClipOpen((event as CustomEvent<Review>).detail));
     this.addEventListener("clip-close", () => (this.openClip = undefined));
     this.addEventListener("clip-prepare", (event) => this.prepareClip((event as CustomEvent<Review>).detail));
@@ -264,7 +260,7 @@ export class CameraHubCard extends LitElement {
           config.cameras.map((camera) => camera.frigate_name),
         );
       }
-      this.selectDefault();
+      this.showHome();
       this.idle.setTimeout(config.return_after_seconds);
     } catch (error) {
       const message = errorMessage(error);
@@ -284,7 +280,7 @@ export class CameraHubCard extends LitElement {
   private async onClipOpen(review: Review): Promise<void> {
     const camera = this.cameraByFrigateName(review.camera);
     if (review.end_time === null || (this.phone && camera)) {
-      if (camera) this.selected = camera.entity_id;
+      if (camera) this.selectCamera(camera.entity_id);
       if (review.end_time === null || !camera) return;
       await this.updateComplete;
       const main = this.renderRoot.querySelector<MainView>("camera-hub-main-view");
@@ -322,10 +318,37 @@ export class CameraHubCard extends LitElement {
     return this.load.config.cameras.find((camera) => camera.frigate_name === name);
   }
 
-  private selectDefault(): void {
-    if (this.load.state === "ready") {
-      this.selected = this.defaultCamera(this.load.config)?.entity_id;
+  private selectCamera(entityId: string): void {
+    this.selected = entityId;
+    this.gridOpen = false;
+  }
+
+  private pinnedCameras(): HubCamera[] {
+    return this.load.state === "ready" ? pinnedCameras(this.pinned, this.load.config.cameras) : [];
+  }
+
+  // The view the card starts with and returns to when idle: the pinned
+  // cameras, or the default camera.
+  private showHome(): void {
+    if (this.load.state !== "ready") return;
+    const pinned = this.pinnedCameras();
+    if (pinned.length > 1) {
+      // The timeline and the controls act on one camera: the last one shown.
+      this.selected ??= pinned[0].entity_id;
+      this.gridOpen = true;
+      this.timelineOpen = false;
+      if (this.tab === "timeline") this.tab = "cameras";
+    } else {
+      this.gridOpen = false;
+      this.selected = (pinned[0] ?? this.defaultCamera(this.load.config))?.entity_id;
     }
+  }
+
+  // A second pin shows the pinned cameras together at once.
+  private togglePin(entityId: string): void {
+    this.pinned = togglePin(this.pinned, entityId);
+    writeList(PINNED_KEY, this.pinned);
+    if (this.pinned.includes(entityId) && this.pinnedCameras().length > 1) this.showHome();
   }
 
   override render() {
@@ -339,26 +362,38 @@ export class CameraHubCard extends LitElement {
         ? this.hass.states[doorbell.active_entity]?.state === "on"
         : false;
     const main = cameras.find((camera) => camera.entity_id === this.selected);
+    const pinned = this.pinnedCameras();
+    // The timeline is of one camera, so it shows that camera instead.
+    const timelineShown = this.phone ? this.tab === "timeline" : this.timelineOpen;
+    const gridShown = this.gridOpen && pinned.length > 1 && !timelineShown;
     const alerting = new Set(
       this.reviewStore.reviews
         .filter((review) => review.end_time === null)
         .map((review) => review.camera),
     );
-    const mainView = html`<camera-hub-main-view
-      .hass=${this.hass}
-      .camera=${main}
-      .snapshotRefresh=${this.snapshotRefresh}
-      .timelineOpen=${this.phone ? this.tab === "timeline" : this.timelineOpen}
-      .pinnable=${this.load.config.return_after_seconds > 0}
-      .pinned=${this.pinned}
-      .suspended=${ringing}
-    ></camera-hub-main-view>`;
+    const mainView = gridShown
+      ? html`<camera-hub-camera-grid
+          .hass=${this.hass}
+          .cameras=${pinned}
+          .snapshotRefresh=${this.snapshotRefresh}
+          .suspended=${ringing}
+        ></camera-hub-camera-grid>`
+      : html`<camera-hub-main-view
+          .hass=${this.hass}
+          .camera=${main}
+          .snapshotRefresh=${this.snapshotRefresh}
+          .timelineOpen=${timelineShown}
+          .pinned=${main !== undefined && this.pinned.includes(main.entity_id)}
+          .suspended=${ringing}
+        ></camera-hub-main-view>`;
     const tiles = html`<camera-hub-tile-rail
       .hass=${this.hass}
       .cameras=${cameras}
       .selected=${this.selected}
       .refresh=${this.snapshotRefresh}
       .alerting=${alerting}
+      .pinned=${this.pinned}
+      .gridShown=${gridShown}
     ></camera-hub-tile-rail>`;
     const timeline = main
       ? html`<camera-hub-vertical-timeline
@@ -377,7 +412,14 @@ export class CameraHubCard extends LitElement {
       .store=${this.reviewStore}
       .layout=${this.phone ? "list" : "row"}
     >
-      ${this.phone ? nothing : this.pausesButton()}
+      ${this.phone
+        ? nothing
+        : html`<div slot="actions" class="strip-actions">
+            ${this.pausesButton()}
+            <button class="pill-button" @click=${() => this.setAlertsCollapsed(true)}>
+              Hide<ha-icon icon="mdi:chevron-down"></ha-icon>
+            </button>
+          </div>`}
     </camera-hub-clips-strip>`;
     return html`
       ${this.phone
@@ -422,7 +464,6 @@ export class CameraHubCard extends LitElement {
           ? `${paused[0].name} paused`
           : `${paused.length} zones paused`;
     return html`<button
-      slot="actions"
       class="pill-button ${paused.length ? "paused" : ""}"
       @click=${() => (this.pausesOpen = true)}
     >
@@ -432,7 +473,12 @@ export class CameraHubCard extends LitElement {
 
   private setRailCollapsed(collapsed: boolean): void {
     this.railCollapsed = collapsed;
-    writeRailCollapsed(collapsed);
+    writeFlag(RAIL_COLLAPSED_KEY, collapsed);
+  }
+
+  private setAlertsCollapsed(collapsed: boolean): void {
+    this.alertsCollapsed = collapsed;
+    writeFlag(ALERTS_COLLAPSED_KEY, collapsed);
   }
 
   private renderTablet(
@@ -473,9 +519,19 @@ export class CameraHubCard extends LitElement {
         ${tiles}
       </div>`;
     }
+    const clips = this.alertsCollapsed
+      ? html`<button class="alerts-handle" aria-label="Show recent alerts" @click=${() => this.setAlertsCollapsed(false)}>
+          <span>Recent alerts</span>
+          ${alerting ? html`<span class="tab-dot red"></span>` : nothing}
+          <ha-icon icon="mdi:chevron-up"></ha-icon>
+        </button>`
+      : alerts;
     return html`
-      <div class="layout ${collapsed ? "collapsed" : ""}" style="translate: ${this.shift[0]}px ${this.shift[1]}px">
-        ${mainView} ${side} ${alerts}
+      <div
+        class="layout ${collapsed ? "collapsed" : ""} ${this.alertsCollapsed ? "alerts-collapsed" : ""}"
+        style="translate: ${this.shift[0]}px ${this.shift[1]}px"
+      >
+        ${mainView} ${side} ${clips}
       </div>
       ${this.pausesOpen
         ? html`<div class="sheet-backdrop" @click=${() => (this.pausesOpen = false)}>
@@ -561,12 +617,36 @@ export class CameraHubCard extends LitElement {
         grid-template-areas: "main" "clips" "rail";
         --ch-rail-columns: 3;
       }
-      camera-hub-main-view {
+      camera-hub-main-view,
+      camera-hub-camera-grid {
         grid-area: main;
       }
-      camera-hub-clips-strip {
+      camera-hub-clips-strip,
+      .alerts-handle {
         grid-area: clips;
         min-width: 0;
+      }
+      .strip-actions {
+        display: flex;
+        gap: 8px;
+      }
+      /* The folded recent alerts: a narrow full-width button. */
+      .alerts-handle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 40px;
+        border: 1px solid var(--ch-hairline);
+        border-radius: var(--ch-radius-tile);
+        background: var(--ch-surface);
+        color: var(--ch-text-secondary);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        touch-action: manipulation;
+        --mdc-icon-size: 18px;
       }
       .side,
       .rail-handle {
@@ -683,11 +763,16 @@ export class CameraHubCard extends LitElement {
         .layout.collapsed {
           grid-template-columns: minmax(0, 1fr) 48px;
         }
+        .layout.alerts-collapsed {
+          --ch-main-max-height: calc(100dvh - var(--ch-header) - 110px);
+        }
       }
       /* Phone: the video and the tabs stay under Home Assistant's header
          while the open tab scrolls. */
       .phone {
         --ch-rail-columns: 2;
+        /* The pinned grid leaves room for the tabs and the open tab. */
+        --ch-grid-max-height: 55dvh;
         /* The timeline fills the screen under the video and the tabs. */
         --ch-timeline-height: max(320px, calc(100dvh - var(--ch-header) - 400px));
       }

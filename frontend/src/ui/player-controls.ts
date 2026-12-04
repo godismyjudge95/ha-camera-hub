@@ -53,7 +53,6 @@ export class PlayerControls extends LitElement {
     rewinding: { attribute: false },
     ptz: { attribute: false },
     ptzOpen: { attribute: false },
-    pinnable: { attribute: false },
     pinned: { attribute: false },
     recording: { attribute: false },
     saveOpen: { attribute: false },
@@ -78,8 +77,8 @@ export class PlayerControls extends LitElement {
   // The camera has pan and tilt, and whether its pad is open.
   declare ptz: boolean;
   declare ptzOpen: boolean;
-  // The card returns to its default camera when idle; a pin stops that.
-  declare pinnable: boolean;
+  // The camera is pinned: the card returns to it when idle, and two or more
+  // pinned cameras show together.
   declare pinned: boolean;
   // A manual recording runs (live), or the panel to save a clip is open
   // (playback).
@@ -102,7 +101,6 @@ export class PlayerControls extends LitElement {
     this.rewinding = false;
     this.ptz = false;
     this.ptzOpen = false;
-    this.pinnable = false;
     this.pinned = false;
     this.recording = false;
     this.saveOpen = false;
@@ -110,10 +108,9 @@ export class PlayerControls extends LitElement {
   }
 
   private pinButton() {
-    if (!this.pinnable) return nothing;
     return this.button(
       this.pinned ? "mdi:pin" : "mdi:pin-outline",
-      this.pinned ? "Stop staying on this camera" : "Stay on this camera",
+      this.pinned ? "Unpin this camera" : "Pin this camera",
       { action: "pin" },
       `pin ${this.pinned ? "on" : ""}`,
     );
@@ -374,8 +371,8 @@ export class PlayerControls extends LitElement {
           gap: 4px;
         }
       }
-      /* A narrow phone: the buttons fit in one row at 40 px. The pin only
-         matters on a wall screen that returns to its default camera. */
+      /* A narrow phone: the buttons fit in one row at 40 px. The camera
+         tiles have pin buttons too. */
       @container (max-width: 420px) {
         .control {
           min-width: 40px;

@@ -13,17 +13,15 @@ describe("IdleTimer", () => {
     expect(calls).toBe(1);
   });
 
-  test("does not run while held, also after a restart", async () => {
+  test("a restart moves the call back", async () => {
     let calls = 0;
     const timer = new IdleTimer(() => calls++);
-    timer.setTimeout(0.02);
-    timer.hold(true);
+    timer.setTimeout(0.03);
+    await wait(20);
     timer.restart();
-    await wait(40);
+    await wait(20);
     expect(calls).toBe(0);
-
-    timer.hold(false);
-    await wait(40);
+    await wait(30);
     expect(calls).toBe(1);
   });
 });
