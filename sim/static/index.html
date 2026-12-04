@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Camera Hub simulator</title>
+    <style>
+      html, body { margin: 0; background: #111; color: #ddd; font: 13px system-ui, sans-serif; }
+      #card { padding: 8px; }
+      details { position: fixed; right: 8px; bottom: 8px; z-index: 100; max-width: min(560px, calc(100vw - 16px));
+        background: #1c1f24ee; border: 1px solid #333; border-radius: 10px; padding: 8px 10px; }
+      summary { cursor: pointer; font-weight: 600; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+      .row > span { width: 100%; color: #999; }
+      button { background: #2b3038; color: #eee; border: 1px solid #444; border-radius: 6px; padding: 6px 9px; cursor: pointer; }
+      input { background: #111; color: #eee; border: 1px solid #444; border-radius: 6px; padding: 6px; width: 260px; }
+      #log { max-height: 180px; overflow: auto; font: 12px ui-monospace, monospace; color: #9c9; }
+    </style>
+  </head>
+  <body>
+    <div id="card"></div>
+    <details>
+      <summary>Simulator</summary>
+      <div id="panel"></div>
+      <div id="log"></div>
+    </details>
+    <script type="module" src="/ha-icon.js"></script>
+    <!-- ?build=old loads harness-old.js: a released card, built for comparison. -->
+    <script type="module">
+      const build = new URLSearchParams(location.search).get("build");
+      import(build ? `/harness-${build}.js` : "/harness.js");
+    </script>
+  </body>
+</html>

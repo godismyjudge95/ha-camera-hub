@@ -90,16 +90,29 @@ export class ClipsStrip extends LitElement {
     this.signThumbnails();
   }
 
+  // Signs every new thumbnail link, then renders once for all of them.
   private signThumbnails(): void {
     const instanceId = this.instanceId;
     if (!instanceId || !this.hass) return;
-    for (const review of this.store.reviews) {
-      if (this.thumbnails[review.id]) continue;
-      void signedUrls.get(this.hass, thumbnailPath(instanceId, review)).then(
-        (url) => (this.thumbnails = { ...this.thumbnails, [review.id]: url }),
-        () => undefined,
-      );
-    }
+    const missing = this.store.reviews.filter((review) => !this.thumbnails[review.id]);
+    if (missing.length === 0) return;
+    void Promise.all(
+      missing.map((review) =>
+        signedUrls.get(this.hass, thumbnailPath(instanceId, review)).then(
+          (url) => [review.id, url] as const,
+          () => undefined,
+        ),
+      ),
+    ).then((signed) => {
+      const added = signed.filter((entry) => entry !== undefined);
+      if (added.length) this.thumbnails = { ...this.thumbnails, ...Object.fromEntries(added) };
+    });
+  }
+
+  // A touch on an alert: the card starts to download its clip, so it plays
+  // sooner when the tap ends.
+  private prepare(review: Review): void {
+    this.dispatchEvent(new CustomEvent("clip-prepare", { detail: review, bubbles: true, composed: true }));
   }
 
   private open(review: Review): void {
@@ -156,7 +169,7 @@ export class ClipsStrip extends LitElement {
           });
           const duration = reviewDuration(review);
           return html`
-            <button class="row" @click=${() => this.open(review)}>
+            <button class="row" @pointerdown=${() => this.prepare(review)} @click=${() => this.open(review)}>
               <span class="thumb">
                 ${thumbnail ? html`<img src=${thumbnail} alt="" loading="lazy" />` : nothing}
                 ${duration === undefined
@@ -180,7 +193,7 @@ export class ClipsStrip extends LitElement {
     const thumbnail = this.thumbnails[review.id];
     const ongoing = review.end_time === null;
     return html`
-      <button class="clip" @click=${() => this.open(review)}>
+      <button class="clip" @pointerdown=${() => this.prepare(review)} @click=${() => this.open(review)}>
         ${thumbnail ? html`<img src=${thumbnail} alt="" loading="lazy" />` : nothing}
         <span class="shade"></span>
         ${ongoing ? html`<span class="now"><span class="dot"></span>Now</span>` : nothing}

@@ -16,7 +16,12 @@ import "./ui/tile-rail";
 import "./ui/vertical-timeline";
 import { startDoorbellNavigator } from "./doorbell-navigator";
 import { errorMessage } from "./errors";
+import { trackHeaderHeight } from "./ha-header";
 import { logger, setLogConnection } from "./log";
+import { presignStreams } from "./player/go2rtc-socket";
+import { prefetchRecording } from "./player/vod-cache";
+import { signedUrls } from "./api/signed-urls";
+import { clipPlaylistPath } from "./reviews";
 
 const log = logger("card");
 
@@ -132,6 +137,7 @@ export class CameraHubCard extends LitElement {
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private shiftTimer?: ReturnType<typeof setInterval>;
   private readonly reviewStore = new ReviewStore();
+  private stopHeaderTracking = () => {};
   private readonly resizeObserver = new ResizeObserver(([entry]) => {
     this.phone = entry.contentRect.width < PHONE_MAX_WIDTH;
   });
@@ -162,6 +168,10 @@ export class CameraHubCard extends LitElement {
     });
     this.addEventListener("clip-open", (event) => this.onClipOpen((event as CustomEvent<Review>).detail));
     this.addEventListener("clip-close", () => (this.openClip = undefined));
+    this.addEventListener("clip-prepare", (event) => this.prepareClip((event as CustomEvent<Review>).detail));
+    this.addEventListener("timeline-prepare", (event) => {
+      this.mainView()?.prefetchRecording((event as CustomEvent<number>).detail);
+    });
     this.addEventListener("timeline-toggle", () => {
       if (this.phone) this.tab = this.tab === "timeline" ? "cameras" : "timeline";
       else this.timelineOpen = !this.timelineOpen;
@@ -198,6 +208,7 @@ export class CameraHubCard extends LitElement {
     super.connectedCallback();
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     this.resizeObserver.observe(this);
+    this.stopHeaderTracking = trackHeaderHeight(this);
     this.refreshSnapshots();
     if (this.load.state === "ready") this.idle.restart();
     this.shiftTimer = setInterval(() => {
@@ -212,6 +223,7 @@ export class CameraHubCard extends LitElement {
     clearInterval(this.snapshotTimer);
     clearInterval(this.shiftTimer);
     this.resizeObserver.disconnect();
+    this.stopHeaderTracking();
     this.idle.stop();
     this.reviewStore.stop();
     this.loadStarted = false;
@@ -236,6 +248,14 @@ export class CameraHubCard extends LitElement {
       const config = await getHubConfig(this.hass);
       if (config.version !== __CARD_VERSION__ && reloadForNewVersion(config.version)) return;
       this.load = { state: "ready", config };
+      presignStreams(
+        this.hass,
+        config.cameras.flatMap((camera) =>
+          [camera.stream, camera.fallback_stream]
+            .filter((stream): stream is string => Boolean(stream))
+            .map((stream) => ({ instanceId: camera.instance_id, stream })),
+        ),
+      );
       const instanceId = config.cameras[0]?.instance_id;
       if (instanceId) {
         this.reviewStore.start(
@@ -275,6 +295,28 @@ export class CameraHubCard extends LitElement {
     this.openClip = review;
   }
 
+  private mainView(): MainView | null {
+    return this.renderRoot.querySelector<MainView>("camera-hub-main-view");
+  }
+
+  // Starts the downloads of an alert's clip while the finger is still down.
+  // The phone plays it in the main view, other screens in the clip player.
+  private prepareClip(review: Review): void {
+    if (review.end_time === null || this.load.state !== "ready") return;
+    if (this.phone) {
+      if (this.cameraByFrigateName(review.camera)?.entity_id === this.selected) {
+        this.mainView()?.prefetchRecording(review.start_time - 2);
+      }
+      return;
+    }
+    const path = clipPlaylistPath(this.load.config.cameras[0]?.instance_id ?? "", review);
+    if (!path) return;
+    void signedUrls
+      .get(this.hass, path)
+      .then((url) => prefetchRecording(url))
+      .catch(() => undefined);
+  }
+
   private cameraByFrigateName(name: string): HubCamera | undefined {
     if (this.load.state !== "ready") return undefined;
     return this.load.config.cameras.find((camera) => camera.frigate_name === name);
@@ -309,6 +351,7 @@ export class CameraHubCard extends LitElement {
       .timelineOpen=${this.phone ? this.tab === "timeline" : this.timelineOpen}
       .pinnable=${this.load.config.return_after_seconds > 0}
       .pinned=${this.pinned}
+      .suspended=${ringing}
     ></camera-hub-main-view>`;
     const tiles = html`<camera-hub-tile-rail
       .hass=${this.hass}
@@ -353,6 +396,7 @@ export class CameraHubCard extends LitElement {
             .hass=${this.hass}
             .camera=${doorbell.camera}
             .activeEntity=${doorbell.active_entity}
+            .snapshotRefresh=${this.snapshotRefresh}
           ></camera-hub-doorbell-overlay>`
         : nothing}
     `;
@@ -468,18 +512,20 @@ export class CameraHubCard extends LitElement {
     ];
     return html`
       <div class="phone">
-        <div class="sticky">${mainView}</div>
-        <div class="tabs" role="tablist">
-          ${tabs.map(
-            (tab) => html`<button
-              role="tab"
-              aria-selected=${this.tab === tab.id}
-              class="tab ${this.tab === tab.id ? "on" : ""}"
-              @click=${() => (this.tab = tab.id)}
-            >
-              ${tab.label}${tab.dot ? html`<span class="tab-dot ${tab.dot}"></span>` : nothing}
-            </button>`,
-          )}
+        <div class="sticky">
+          ${mainView}
+          <div class="tabs" role="tablist">
+            ${tabs.map(
+              (tab) => html`<button
+                role="tab"
+                aria-selected=${this.tab === tab.id}
+                class="tab ${this.tab === tab.id ? "on" : ""}"
+                @click=${() => (this.tab = tab.id)}
+              >
+                ${tab.label}${tab.dot ? html`<span class="tab-dot ${tab.dot}"></span>` : nothing}
+              </button>`,
+            )}
+          </div>
         </div>
         <div class="panel">
           ${this.tab === "alerts"
@@ -498,6 +544,9 @@ export class CameraHubCard extends LitElement {
     tokens,
     css`
       :host {
+        /* The height of Home Assistant's header; set from the real header
+           by trackHeaderHeight when the card is in a dashboard. */
+        --ch-header: calc(var(--header-height, 56px) + var(--safe-area-inset-top, 0px));
         display: block;
         container-type: inline-size;
         background: var(--ch-bg);
@@ -528,7 +577,7 @@ export class CameraHubCard extends LitElement {
         flex-direction: column;
         gap: 10px;
         min-width: 0;
-        --ch-timeline-height: calc(100dvh - var(--header-height, 56px) - 140px);
+        --ch-timeline-height: calc(100dvh - var(--ch-header) - 140px);
       }
       .side-head {
         display: flex;
@@ -629,21 +678,22 @@ export class CameraHubCard extends LitElement {
           grid-template-rows: auto 1fr;
           align-items: start;
           --ch-rail-columns: 2;
-          --ch-main-max-height: calc(100dvh - var(--header-height, 56px) - 200px);
+          --ch-main-max-height: calc(100dvh - var(--ch-header) - 200px);
         }
         .layout.collapsed {
           grid-template-columns: minmax(0, 1fr) 48px;
         }
       }
-      /* Phone: the video stays at the top while the tab below it scrolls. */
+      /* Phone: the video and the tabs stay under Home Assistant's header
+         while the open tab scrolls. */
       .phone {
         --ch-rail-columns: 2;
         /* The timeline fills the screen under the video and the tabs. */
-        --ch-timeline-height: max(320px, calc(100dvh - var(--header-height, 56px) - 400px));
+        --ch-timeline-height: max(320px, calc(100dvh - var(--ch-header) - 400px));
       }
       .sticky {
         position: sticky;
-        top: var(--header-height, 56px);
+        top: var(--ch-header);
         z-index: 2;
         margin: calc(var(--ch-gap) * -1) calc(var(--ch-gap) * -1) 0;
         padding: var(--ch-gap) var(--ch-gap) 0;

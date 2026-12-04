@@ -19,6 +19,17 @@ notifications for Frigate's person alerts.
   example the Home Assistant app for macOS) play Home Assistant's own HLS
   stream, which starts slower and runs a few seconds behind live.
 - Push to talk (hold the microphone button), and pan and tilt.
+- Zoom into the picture: pinch on a touch screen, ctrl and the scroll wheel
+  or a double click with a mouse. Drag to move the zoomed picture; a double
+  tap returns to the full picture. Zoom works in the live view, in rewind,
+  in the clip player and on the doorbell screen.
+- Save a picture of the frame on screen, at the camera's full resolution.
+  A phone opens the share sheet; other devices download a JPEG.
+- Record a clip from the live view: tap the record button to start and to
+  stop (at most 30 minutes). Frigate needs about 15 seconds to write the last
+  part, then the clip downloads as an MP4. In rewind and in the clip player,
+  the download button saves a clip of 30 seconds to 15 minutes from the play
+  position, or the alert's clip.
 - The card returns to its default camera when nobody touches it. The pin
   button keeps the camera on screen until you tap it again or reload.
 - Pauses of the notifications, per zone. On a tablet they open from the
@@ -28,10 +39,10 @@ notifications for Frigate's person alerts.
 - A doorbell screen over every card when the doorbell rings or a person comes
   to the door.
 
-On a phone (a card narrower than 700 px) the video stays at the top with its
-controls under it, and tabs switch between the cameras, a list of alerts
-grouped by day, the timeline, and the pauses. A tap on an alert plays it in the video at the
-top.
+On a phone (a card narrower than 700 px) the video and the tabs stay at the
+top, under Home Assistant's header, with the controls under the video. The
+tabs switch between the cameras, a list of alerts grouped by day, the
+timeline, and the pauses. A tap on an alert plays it in the video at the top.
 
 **The integration:** one phone notification per burst of person alerts in a
 zone. The phone updates that notification in place instead of alerting again.
@@ -144,7 +155,14 @@ integration's proxy in Home Assistant, so it also works away from home.
   the other one. While a stream connects, the main view shows the camera's
   latest still.
 - **Recordings and clips:** played from Frigate's HLS playlists by a small fMP4
-  player in the card. It loads only the segments near the play position.
+  player in the card. It loads only the segments near the play position, and
+  downloads the next segment while it plays the current one. Frigate takes
+  more than a second for each recording request, so a touch on an alert or on
+  the timeline starts the downloads before the player asks for them, and
+  recent downloads stay in memory for a minute.
+- **Streams a device cannot decode:** after two decode failures of a stream,
+  the device plays the camera's detect stream and remembers that for 7 days,
+  so it does not try the main stream again at each start.
 - **Push to talk:** a separate send-only WebRTC connection to the camera's go2rtc
   backchannel, so the video keeps playing. Camera Hub offers talk for cameras
   whose stream has a `backchannel=1` source in Frigate's go2rtc config, and pan
@@ -180,6 +198,11 @@ python3.14 -m venv .venv
 .venv/bin/pip install -r requirements_test.txt
 .venv/bin/ruff check . && .venv/bin/pytest
 ```
+
+To test the card without real cameras, run the simulator: a fake Home
+Assistant and a fake Frigate with royalty-free stock footage, with controls
+for slow and failing networks, the doorbell, and alerts. See
+[sim/README.md](sim/README.md).
 
 The built card is committed, so the repository installs without a build step.
 CI fails if the committed bundle does not match the source.

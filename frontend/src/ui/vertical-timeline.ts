@@ -1,6 +1,6 @@
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 
-import { getCameraReviews, getRecordingsSummary } from "../api/frigate";
+import { cachedDayReviews, cachedRecordingsSummary } from "../recordings-cache";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { type Review, reviewLabel } from "../reviews";
 import { tokens } from "../styles";
@@ -119,7 +119,18 @@ export class VerticalTimeline extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    this.clockTimer = setInterval(() => (this.now = Date.now() / 1000), 30_000);
+    this.clockTimer = setInterval(() => {
+      this.now = Date.now() / 1000;
+      // Today's events change: load them again (the cache keeps them for
+      // 30 s) and the summary, for the newest hour.
+      const today = localDay(this.now);
+      if (this.reviews.has(today) && !this.loadingDays.has(today)) {
+        const reviews = new Map(this.reviews);
+        reviews.delete(today);
+        this.reviews = reviews;
+      }
+      if (this.camera) void this.loadSummary();
+    }, 30_000);
   }
 
   override disconnectedCallback(): void {
@@ -153,7 +164,7 @@ export class VerticalTimeline extends LitElement {
     const camera = this.camera;
     try {
       const days = parseRecordingSummary(
-        await getRecordingsSummary(this.hass, camera.instance_id, camera.frigate_name),
+        await cachedRecordingsSummary(this.hass, camera.instance_id, camera.frigate_name),
       );
       if (camera === this.camera) this.days = days;
     } catch (error) {
@@ -172,8 +183,9 @@ export class VerticalTimeline extends LitElement {
       if (this.reviews.has(day) || this.loadingDays.has(day)) continue;
       this.loadingDays.add(day);
       const start = localTime(day);
-      getCameraReviews(this.hass, camera.instance_id, camera.frigate_name, start, start + 86_400).then(
+      cachedDayReviews(this.hass, camera.instance_id, camera.frigate_name, start).then(
         (reviews) => {
+          this.loadingDays.delete(day);
           if (camera !== this.camera) return;
           this.reviews = new Map(this.reviews).set(day, reviews);
         },
@@ -234,6 +246,13 @@ export class VerticalTimeline extends LitElement {
   private contentY(event: PointerEvent | MouseEvent): number {
     const content = this.renderRoot.querySelector<HTMLElement>(".content")!;
     return event.clientY - content.getBoundingClientRect().top;
+  }
+
+  // A finger on the timeline: the recording there starts to download, in
+  // case the touch becomes a tap.
+  private onPress(event: PointerEvent): void {
+    const time = this.timeAtY(this.contentY(event));
+    this.dispatchEvent(new CustomEvent("timeline-prepare", { detail: time, bubbles: true, composed: true }));
   }
 
   // A tap (not a scroll) on the timeline plays from the tapped time.
@@ -354,7 +373,7 @@ export class VerticalTimeline extends LitElement {
       </div>
       <div class="box">
         <div class="viewport" @scroll=${this.onScroll}>
-          <div class="content" style="height: ${height}px" @click=${this.onTap}>
+          <div class="content" style="height: ${height}px" @pointerdown=${this.onPress} @click=${this.onTap}>
             <div class="now" style="top: ${y(this.now)}px"><span>Now</span></div>
             ${ranges.map(
               ([start, end]) =>

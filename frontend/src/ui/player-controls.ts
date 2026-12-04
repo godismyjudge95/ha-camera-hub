@@ -26,7 +26,10 @@ export type ControlAction =
         | "fullscreen"
         | "rewind"
         | "live"
-        | "pin";
+        | "pin"
+        | "snapshot"
+        | "record"
+        | "save-clip";
     }
   | { action: "seek"; seconds: number }
   | { action: "skip"; seconds: number }
@@ -52,6 +55,9 @@ export class PlayerControls extends LitElement {
     ptzOpen: { attribute: false },
     pinnable: { attribute: false },
     pinned: { attribute: false },
+    recording: { attribute: false },
+    saveOpen: { attribute: false },
+    canSaveClip: { attribute: false },
     dragging: { state: true },
   };
 
@@ -75,6 +81,13 @@ export class PlayerControls extends LitElement {
   // The card returns to its default camera when idle; a pin stops that.
   declare pinnable: boolean;
   declare pinned: boolean;
+  // A manual recording runs (live), or the panel to save a clip is open
+  // (playback).
+  declare recording: boolean;
+  declare saveOpen: boolean;
+  // The view can save the recording as a file ("clip" mode only shows the
+  // button when the clip modal handles it).
+  declare canSaveClip: boolean;
   declare dragging: number | undefined;
 
   constructor() {
@@ -91,6 +104,9 @@ export class PlayerControls extends LitElement {
     this.ptzOpen = false;
     this.pinnable = false;
     this.pinned = false;
+    this.recording = false;
+    this.saveOpen = false;
+    this.canSaveClip = true;
   }
 
   private pinButton() {
@@ -99,7 +115,7 @@ export class PlayerControls extends LitElement {
       this.pinned ? "mdi:pin" : "mdi:pin-outline",
       this.pinned ? "Stop staying on this camera" : "Stay on this camera",
       { action: "pin" },
-      this.pinned ? "on" : "",
+      `pin ${this.pinned ? "on" : ""}`,
     );
   }
 
@@ -167,6 +183,13 @@ export class PlayerControls extends LitElement {
           ? this.button("mdi:arrow-all", this.ptzOpen ? "Close pan and tilt" : "Pan and tilt", { action: "ptz" }, this.ptzOpen ? "on" : "")
           : nothing}
         <span class="spacer"></span>
+        ${this.button("mdi:camera-outline", "Save a picture", { action: "snapshot" }, "extra")}
+        ${this.button(
+          this.recording ? "mdi:stop" : "mdi:record-rec",
+          this.recording ? "Stop recording" : "Record a clip",
+          { action: "record" },
+          `extra ${this.recording ? "recording" : ""}`,
+        )}
         ${this.pinButton()}
         ${this.button("mdi:history", this.rewinding ? "Close timeline" : "Rewind", { action: "rewind" }, this.rewinding ? "on" : "")}
         ${this.button(this.fullscreen ? "mdi:fullscreen-exit" : "mdi:fullscreen", "Full screen", { action: "fullscreen" })}
@@ -215,6 +238,10 @@ export class PlayerControls extends LitElement {
         ${this.muted
           ? this.button("mdi:volume-off", "Sound on", { action: "unmute" })
           : this.button("mdi:volume-high", "Sound off", { action: "mute" })}
+        ${this.button("mdi:camera-outline", "Save a picture", { action: "snapshot" })}
+        ${this.canSaveClip
+          ? this.button("mdi:download", "Save the clip", { action: "save-clip" }, this.saveOpen ? "on" : "")
+          : nothing}
         ${this.mode === "playback"
           ? this.button(
               "mdi:history",
@@ -291,7 +318,8 @@ export class PlayerControls extends LitElement {
         user-select: none;
         -webkit-user-select: none;
       }
-      .talk.active {
+      .talk.active,
+      .control.recording {
         background: var(--ch-red);
       }
       .rate {
@@ -340,6 +368,21 @@ export class PlayerControls extends LitElement {
         }
         .skip,
         .timeline-toggle {
+          display: none;
+        }
+        .bar {
+          gap: 4px;
+        }
+      }
+      /* A narrow phone: the buttons fit in one row at 40 px. The pin only
+         matters on a wall screen that returns to its default camera. */
+      @container (max-width: 420px) {
+        .control {
+          min-width: 40px;
+          height: 40px;
+          padding: 0 8px;
+        }
+        .pin:not(.on) {
           display: none;
         }
         .control {

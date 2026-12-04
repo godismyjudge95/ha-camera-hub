@@ -9,6 +9,8 @@ import type { ControlAction } from "./player-controls";
 import "./player-controls";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
+import { fileName, saveFrame, saveRecording } from "../save";
+import { ZoomPan } from "./zoom";
 
 const log = logger("clip");
 
@@ -29,6 +31,7 @@ export class ClipModal extends LitElement {
     duration: { state: true },
     rate: { state: true },
     fullscreen: { state: true },
+    notice: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -46,8 +49,11 @@ export class ClipModal extends LitElement {
   declare duration: number;
   declare rate: number;
   declare fullscreen: boolean;
+  declare notice: string | undefined;
 
   private player?: VodPlayer;
+  private zoomPan?: ZoomPan;
+  private noticeTimer?: ReturnType<typeof setTimeout>;
 
   constructor() {
     super();
@@ -87,6 +93,8 @@ export class ClipModal extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener("keydown", this.onKeyDown);
     document.removeEventListener("fullscreenchange", this.onFullscreenChange);
+    clearTimeout(this.noticeTimer);
+    this.zoomPan?.destroy();
     this.player?.close();
   }
 
@@ -97,6 +105,7 @@ export class ClipModal extends LitElement {
     video.addEventListener("durationchange", () => (this.duration = video.duration || 0));
     video.addEventListener("play", () => (this.paused = false));
     video.addEventListener("pause", () => (this.paused = true));
+    this.zoomPan = new ZoomPan(this.frame!, this.renderRoot.querySelector<HTMLElement>(".stage")!);
     this.load();
   }
 
@@ -109,6 +118,7 @@ export class ClipModal extends LitElement {
     const video = this.video;
     if (!video) return;
     this.player?.close();
+    this.zoomPan?.reset();
     this.poster = undefined;
     this.playing = false;
     this.position = 0;
@@ -166,8 +176,38 @@ export class ClipModal extends LitElement {
         if (document.fullscreenElement) void document.exitFullscreen();
         else void this.frame?.requestFullscreen?.();
         break;
+      case "snapshot":
+        void this.save(() =>
+          saveFrame(video, fileName(this.cameraName, this.review.start_time + video.currentTime - 2, "jpg")),
+        );
+        break;
+      case "save-clip":
+        if (this.review.end_time !== null) {
+          const { camera, start_time: start, end_time: end } = this.review;
+          void this.save(async () => {
+            await saveRecording(this.hass, this.instanceId, camera, start - 2, end + 2, fileName(this.cameraName, start, "mp4"));
+            this.showNotice("The clip is downloading.");
+          });
+        }
+        break;
       default:
         break;
+    }
+  }
+
+  private showNotice(message: string): void {
+    this.notice = message;
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => (this.notice = undefined), 5000);
+  }
+
+  private async save(action: () => Promise<void>): Promise<void> {
+    try {
+      await action();
+    } catch (error) {
+      const message = errorMessage(error);
+      log.warn(`Saving from an alert clip failed: ${message}`);
+      this.showNotice(`Not saved: ${message}`);
     }
   }
 
@@ -192,10 +232,13 @@ export class ClipModal extends LitElement {
           </button>
         </div>
         <div class="video">
-          <video muted playsinline></video>
-          ${this.poster && !this.playing
-            ? html`<img class="poster" src=${this.poster} alt="" />`
-            : nothing}
+          <div class="stage">
+            <video muted playsinline></video>
+            ${this.poster && !this.playing
+              ? html`<img class="poster" src=${this.poster} alt="" draggable="false" />`
+              : nothing}
+          </div>
+          ${this.notice ? html`<div class="notice">${this.notice}</div>` : nothing}
           ${this.vodState === "error"
             ? html`<div class="message">${this.message}</div>`
             : !this.playing
@@ -280,6 +323,22 @@ export class ClipModal extends LitElement {
       .video:fullscreen {
         aspect-ratio: auto;
         border-radius: 0;
+      }
+      .stage {
+        position: absolute;
+        inset: 0;
+        will-change: transform;
+      }
+      .notice {
+        position: absolute;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 8px 14px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.7);
+        font-size: 14px;
+        white-space: nowrap;
       }
       video,
       .poster {

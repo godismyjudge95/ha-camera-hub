@@ -8,6 +8,7 @@ import { spinnerStyles, tokens } from "../styles";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
 import "./talk-banner";
+import { ZoomPan } from "./zoom";
 
 const log = logger("doorbell");
 
@@ -22,6 +23,7 @@ export class DoorbellOverlay extends LitElement {
     hass: { attribute: false },
     camera: { attribute: false },
     activeEntity: { attribute: false },
+    snapshotRefresh: { attribute: false },
     status: { state: true },
     talkUpdate: { state: true },
     muted: { state: true },
@@ -32,12 +34,16 @@ export class DoorbellOverlay extends LitElement {
   declare camera: HubCamera;
   // The integration's doorbell sensor: on while the takeover shows.
   declare activeEntity: string;
+  // The card's still refresh time: the still then comes from the browser
+  // cache and is at most a few seconds old.
+  declare snapshotRefresh: number;
   declare status: PlayerStatus;
   declare talkUpdate: TalkUpdate;
   declare muted: boolean;
   declare now: number;
 
   private player?: LivePlayer;
+  private zoomPan?: ZoomPan;
   private readonly talk = new Talk(
     () => this.hass,
     (update) => (this.talkUpdate = update),
@@ -65,11 +71,16 @@ export class DoorbellOverlay extends LitElement {
     super.disconnectedCallback();
     clearInterval(this.clock);
     this.player?.stop();
+    this.zoomPan?.destroy();
     this.talk.close();
   }
 
   override firstUpdated(): void {
     const video = this.renderRoot.querySelector("video")!;
+    this.zoomPan = new ZoomPan(
+      this.renderRoot.querySelector<HTMLElement>(".frame")!,
+      this.renderRoot.querySelector<HTMLElement>(".stage")!,
+    );
     this.player = new LivePlayer(() => this.hass, video, (status) => (this.status = status));
     this.player.play(
       {
@@ -152,7 +163,7 @@ export class DoorbellOverlay extends LitElement {
 
   override render() {
     const playing = this.status.state === "playing";
-    const snapshot = playing ? undefined : snapshotUrl(this.hass, this.camera.entity_id, 0);
+    const snapshot = playing ? undefined : snapshotUrl(this.hass, this.camera.entity_id, this.snapshotRefresh ?? 0);
     const left = Math.max(0, Math.min(1, (this.closeAt - this.now) / IDLE_CLOSE_MS));
     const talking = this.talkUpdate.phase === "talking" || this.talkUpdate.phase === "connecting";
     return html`
@@ -164,8 +175,10 @@ export class DoorbellOverlay extends LitElement {
           </div>
         </div>
         <div class="frame">
-          <video muted playsinline autoplay></video>
-          ${snapshot ? html`<img class="snapshot" src=${snapshot} alt="" />` : nothing}
+          <div class="stage">
+            <video muted playsinline autoplay></video>
+            ${snapshot ? html`<img class="snapshot" src=${snapshot} alt="" draggable="false" />` : nothing}
+          </div>
           ${!playing ? html`<div class="spinner"></div>` : nothing}
           <camera-hub-talk-banner .talk=${this.talkUpdate}></camera-hub-talk-banner>
         </div>
@@ -235,6 +248,7 @@ export class DoorbellOverlay extends LitElement {
         overflow: hidden;
         background: #000;
       }
+      .stage,
       video,
       .snapshot {
         position: absolute;

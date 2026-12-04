@@ -69,8 +69,41 @@ const MAX_RETRY_MS = 30_000;
 // Another mode cannot help then, so the player goes to the fallback stream.
 const DECODE_ERROR = "This device cannot decode the stream";
 
-// Main streams that failed on this device and the fallback that played.
-const undecodable = new Set<string>();
+// A main stream counts as undecodable on this device after this many decode
+// errors: one error can be a passing hiccup of the decoder.
+const DECODE_FAILURES_TO_GIVE_UP = 2;
+// The device remembers an undecodable stream this long, so it starts on the
+// fallback at once after a reload. A browser update can fix the decoder, so
+// the main stream is tried again after that.
+const REMEMBER_UNDECODABLE_MS = 7 * 86_400_000;
+const UNDECODABLE_KEY = "camera-hub-undecodable";
+// The first retry is quick and shows no message: the first connection after
+// a page load can meet a websocket that is still reconnecting.
+const FIRST_RETRY_MS = 500;
+
+const decodeFailures = new Map<string, number>();
+
+function readUndecodable(): Record<string, number> {
+  try {
+    const value = JSON.parse(localStorage.getItem(UNDECODABLE_KEY) ?? "{}") as Record<string, number>;
+    return typeof value === "object" && value !== null ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function isUndecodable(stream: string): boolean {
+  const since = readUndecodable()[stream];
+  return since !== undefined && Date.now() - since < REMEMBER_UNDECODABLE_MS;
+}
+
+function markUndecodable(stream: string): void {
+  try {
+    localStorage.setItem(UNDECODABLE_KEY, JSON.stringify({ ...readUndecodable(), [stream]: Date.now() }));
+  } catch {
+    // Not remembered: the next page load tries the main stream again.
+  }
+}
 
 export class LivePlayer {
   private source?: StreamSource;
@@ -131,13 +164,15 @@ export class LivePlayer {
     };
 
     const fallback = this.fallbackStream;
-    const streams = fallback && undecodable.has(source.stream) ? [fallback] : [source.stream];
+    const streams = fallback && isUndecodable(source.stream) ? [fallback] : [source.stream];
     if (fallback && !streams.includes(fallback)) streams.push(fallback);
 
     this.onStatus({ state: "connecting" });
     let reason = "No video arrived";
     for (const stream of streams) {
-      for (const mode of availableModes(this.video)) {
+      const modes = availableModes(this.video);
+      for (let index = 0; index < modes.length; index++) {
+        const mode = modes[index];
         // Home Assistant's HLS stream has one quality: try it once.
         if (mode === "hls" && stream !== streams[0]) continue;
         log.debug("Starting", { stream, mode });
@@ -165,8 +200,9 @@ export class LivePlayer {
         if (!isCurrent()) return;
         if (result === true) {
           log.info(`Playing ${stream} over ${mode}`);
-          if (stream !== source.stream) {
-            undecodable.add(source.stream);
+          if (stream === source.stream) decodeFailures.delete(stream);
+          else if (!isUndecodable(source.stream) && (decodeFailures.get(source.stream) ?? 0) >= DECODE_FAILURES_TO_GIVE_UP) {
+            markUndecodable(source.stream);
             log.warn(`This device cannot play ${source.stream}; it plays the smaller stream ${stream}`);
           }
           return;
@@ -175,7 +211,14 @@ export class LivePlayer {
         this.session = undefined;
         reason = result;
         log.info(`${stream} gave no picture over ${mode}: ${reason}`);
-        if (reason === DECODE_ERROR) break;
+        if (reason === DECODE_ERROR) {
+          const failures = (decodeFailures.get(stream) ?? 0) + 1;
+          decodeFailures.set(stream, failures);
+          // Another mode uses the same decoder. Try the same stream once more,
+          // then the fallback.
+          if (failures < DECODE_FAILURES_TO_GIVE_UP) index--;
+          else break;
+        }
       }
     }
     onEnded(reason);
@@ -184,12 +227,19 @@ export class LivePlayer {
   private retry(reason: string): void {
     this.session?.close();
     this.session = undefined;
-    const delay = Math.min(MAX_RETRY_MS, 1000 * 2 ** this.attempt++);
-    log.warn(`Live video of ${this.source?.stream} failed: ${reason}`, {
-      retry_in_s: delay / 1000,
-      attempt: this.attempt,
-    });
-    this.onStatus({ state: "retrying", inSeconds: Math.round(delay / 1000), reason });
+    const first = this.attempt === 0;
+    const delay = first ? FIRST_RETRY_MS : Math.min(MAX_RETRY_MS, 1000 * 2 ** this.attempt);
+    this.attempt++;
+    if (first) {
+      log.info(`Live video of ${this.source?.stream} failed, trying again at once: ${reason}`);
+      this.onStatus({ state: "connecting" });
+    } else {
+      log.warn(`Live video of ${this.source?.stream} failed: ${reason}`, {
+        retry_in_s: delay / 1000,
+        attempt: this.attempt,
+      });
+      this.onStatus({ state: "retrying", inSeconds: Math.max(1, Math.round(delay / 1000)), reason });
+    }
     this.retryTimer = setTimeout(() => void this.connect(), delay);
   }
 }

@@ -13,10 +13,11 @@
 // for example, closes the media source; the next append then fails with an
 // unrelated message, which must not hide the real cause.
 
-import { type MediaPlaylist, parseMediaPlaylist, segmentIndexAt, segmentUrl } from "./hls";
+import { type MediaPlaylist, segmentIndexAt, segmentUrl } from "./hls";
 import { describeMediaError, mediaErrorDetails, videoLabel } from "./media-error";
 import { codecsFromInitSegment, videoSizeFromInitSegment } from "./mp4-codecs";
 import { type AttachedMediaSource, attachMediaSource, hasMediaSource, playsHlsNatively } from "./mse";
+import { loadPlaylist, vodCache } from "./vod-cache";
 import { errorMessage } from "../errors";
 import { type LogDetails, logger } from "../log";
 
@@ -65,12 +66,14 @@ export class VodPlayer {
       return;
     }
     try {
-      const response = await this.fetchOrExplain(playlistUrl);
-      if (!response.ok) throw new Error(`The recording is not available (HTTP ${response.status})`);
-      this.playlist = parseMediaPlaylist(await response.text());
+      this.playlist = await this.wait(loadPlaylist(playlistUrl, this.abort.signal));
       this.playlistUrl = playlistUrl;
       if (this.playlist.segments.length === 0) throw new Error("There is no recording for this time");
 
+      // The first segment downloads while the init segment does: Frigate
+      // takes about as long for the small init as for a segment.
+      const first = this.playlist.segments[segmentIndexAt(this.playlist.segments, startAt)];
+      if (first) void this.fetchBytes(first.uri).catch(() => undefined);
       const init = new Uint8Array(await this.fetchBytes(this.playlist.initUri));
       const codecs = codecsFromInitSegment(init);
       this.label = videoLabel(codecs, videoSizeFromInitSegment(init));
@@ -95,12 +98,16 @@ export class VodPlayer {
       this.buffer.mode = "segments";
       await this.append(init.buffer);
 
-      this.video.addEventListener("timeupdate", this.fill);
-      this.video.addEventListener("seeking", this.fill);
+      this.video.addEventListener("timeupdate", this.onProgress);
+      this.video.addEventListener("seeking", this.onProgress);
       this.video.currentTime = startAt;
-      await this.fill();
+      // Play as soon as the segment at the start position is in; the rest
+      // loads while it plays.
+      await this.fill(1);
+      if (this.closed || this.failed) return;
       this.onState("ready");
       void this.video.play().catch(() => undefined);
+      void this.fill();
     } catch (error) {
       this.fail(error);
     }
@@ -118,11 +125,14 @@ export class VodPlayer {
   }
 
   private removeListeners(): void {
-    this.video.removeEventListener("timeupdate", this.fill);
-    this.video.removeEventListener("seeking", this.fill);
+    this.video.removeEventListener("timeupdate", this.onProgress);
+    this.video.removeEventListener("seeking", this.onProgress);
     this.video.removeEventListener("error", this.onVideoError);
     this.attached?.mediaSource.removeEventListener("sourceclose", this.onSourceClose);
   }
+
+  // Playback moved: load what the new position needs.
+  private readonly onProgress = () => void this.fill();
 
   private readonly onVideoError = () => this.fail(new Error("The video failed"));
 
@@ -174,21 +184,32 @@ export class VodPlayer {
     void video.play().catch(() => undefined);
   }
 
-  // Appends the segments from the play position to AHEAD_SECONDS ahead.
-  private readonly fill = async (): Promise<void> => {
+  // Appends the segments from the play position to AHEAD_SECONDS ahead, or
+  // at most `limit` segments. The next segment downloads while the current
+  // one is appended.
+  private readonly fill = async (limit = Infinity): Promise<void> => {
     const playlist = this.playlist;
     if (!playlist || this.loading || this.closed || this.failed) return;
     this.loading = true;
     try {
       const time = this.video.currentTime;
       const first = segmentIndexAt(playlist.segments, time);
-      for (let i = first; i < playlist.segments.length; i++) {
+      const wanted: number[] = [];
+      for (let i = first; i < playlist.segments.length && wanted.length < limit; i++) {
+        if (playlist.segments[i].start > time + AHEAD_SECONDS) break;
+        if (!this.loaded.has(i)) wanted.push(i);
+      }
+      let next = wanted.length ? this.fetchBytes(playlist.segments[wanted[0]].uri) : undefined;
+      for (let n = 0; n < wanted.length; n++) {
+        const i = wanted[n];
         const segment = playlist.segments[i];
-        if (segment.start > time + AHEAD_SECONDS) break;
-        if (this.loaded.has(i)) continue;
+        const download = next!;
+        next = n + 1 < wanted.length ? this.fetchBytes(playlist.segments[wanted[n + 1]].uri) : undefined;
+        // A download started ahead that is not used must not report an error.
+        next?.catch(() => undefined);
         log.debug("Appending a segment", { recording: this.recording, index: i, start_s: segment.start });
         try {
-          await this.append(await this.fetchBytes(segment.uri));
+          await this.append(await download);
         } catch (error) {
           this.fail(error, { segment: i, segment_start_s: Math.round(segment.start) });
           return;
@@ -205,7 +226,7 @@ export class VodPlayer {
     }
     // A seek during the download can leave the new position without data.
     const index = segmentIndexAt(playlist.segments, this.video.currentTime);
-    if (!this.closed && !this.failed && index >= 0 && !this.loaded.has(index)) void this.fill();
+    if (limit === Infinity && !this.closed && !this.failed && index >= 0 && !this.loaded.has(index)) void this.fill();
   };
 
   private async trim(): Promise<void> {
@@ -222,20 +243,32 @@ export class VodPlayer {
     }
   }
 
-  private async fetchBytes(uri: string): Promise<ArrayBuffer> {
-    const response = await this.fetchOrExplain(segmentUrl(this.playlistUrl, uri));
-    if (!response.ok) throw new Error(`A part of the recording did not load (HTTP ${response.status})`);
-    return response.arrayBuffer();
+  private fetchBytes(uri: string): Promise<ArrayBuffer> {
+    return this.wait(vodCache.fetch(segmentUrl(this.playlistUrl, uri), this.abort.signal));
   }
 
-  // fetch() rejects with a bare "Failed to fetch" when the network fails.
-  private async fetchOrExplain(url: string): Promise<Response> {
-    try {
-      return await fetch(url, { signal: this.abort.signal });
-    } catch (error) {
-      if ((error as { name?: string }).name === "AbortError") throw error;
-      throw new Error(`Could not reach Home Assistant to load the recording (${errorMessage(error)})`);
-    }
+  // Waits for a shared download; a closed player stops waiting, while the
+  // download itself goes on for whoever else needs it.
+  private wait<T>(promise: Promise<T>): Promise<T> {
+    const signal = this.abort.signal;
+    return new Promise<T>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException("The player closed", "AbortError"));
+        return;
+      }
+      const onAbort = () => reject(new DOMException("The player closed", "AbortError"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
   private append(data: ArrayBuffer): Promise<void> {

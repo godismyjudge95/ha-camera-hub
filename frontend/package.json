@@ -1,12 +1,13 @@
 {
   "name": "camera-hub-card",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build.ts",
+    "build": "NODE_ENV=production bun build.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "sim:build": "bun sim/build.ts"
   },
   "dependencies": {
     "lit": "3.3.3"

@@ -1,0 +1,10 @@
+[
+  {"id": "nursery", "name": "Nursery", "hue": 0, "fps": 25, "main": [2304, 1296], "sub": [640, 360], "level": "5.0", "bitrate": "4M", "ptz": true, "clip": {"pexels": 7918424, "title": "Close-up Video of a Baby"}},
+  {"id": "front_doorbell", "name": "Front Doorbell", "hue": 40, "fps": 25, "main": [1440, 1080], "sub": [640, 480], "doorbell": true, "clip": {"pexels": 6715794, "title": "Delivery man at a front door"}},
+  {"id": "back_yard_garden", "name": "Back Yard Garden", "hue": 80, "fps": 24, "main": [1920, 1080], "sub": [640, 360], "clip": {"pexels": 9337776, "title": "Garden plants"}},
+  {"id": "back_yard_play", "name": "Back Yard Play", "hue": 120, "fps": 30, "main": [1920, 1080], "sub": [640, 360], "clip": {"pexels": 4483580, "title": "Two Kids Playing In The Playground"}},
+  {"id": "back_porch", "name": "Back Porch", "hue": 160, "fps": 25, "main": [1280, 720], "sub": [640, 360], "clip": {"pexels": 6667244, "start": 5.5, "title": "Parcel left at a front door"}},
+  {"id": "garage", "name": "Garage", "hue": 200, "fps": 30, "main": [1280, 720], "sub": [640, 360], "clip": {"pexels": 18320892, "title": "Car in a parking garage"}},
+  {"id": "side_yard", "name": "Side Yard", "hue": 240, "fps": 30, "main": [1920, 1080], "sub": [640, 360], "clip": {"pexels": 8083166, "title": "Kids Playing Near a Tree"}},
+  {"id": "front_yard", "name": "Front Yard", "hue": 280, "fps": 30, "main": [1920, 1080], "sub": [640, 360], "clip": {"pexels": 5072388, "title": "A Footage of a Beautiful House"}}
+]

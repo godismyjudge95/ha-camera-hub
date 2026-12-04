@@ -22,6 +22,12 @@ export class SignedUrls {
     url.catch(() => this.cache.delete(path));
     return url;
   }
+
+  // Signs the path again on the next request, for example after Home
+  // Assistant refused the signed URL.
+  forget(path: string): void {
+    this.cache.delete(path);
+  }
 }
 
 // One cache for the whole card, so a thumbnail signed for the alert list is

@@ -1,7 +1,7 @@
 // The websocket of go2rtc's API, through the Frigate integration's proxy in
 // Home Assistant. The live player and the talk connection both use it.
 
-import { signPath } from "../api/ha";
+import { signedUrls } from "../api/signed-urls";
 import type { HomeAssistant } from "../ha-types";
 import { logger } from "../log";
 
@@ -14,17 +14,30 @@ export interface StreamSource {
   iceEntityId: string;
 }
 
-export async function openSocket(hass: HomeAssistant, source: StreamSource): Promise<WebSocket> {
-  const path =
+function socketPath(source: Pick<StreamSource, "instanceId" | "stream">): string {
+  return (
     `/api/frigate/${encodeURIComponent(source.instanceId)}/go2rtc/ws/api/ws` +
-    `?src=${encodeURIComponent(source.stream)}`;
-  const url = (await signPath(hass, path)).replace(/^http/, "ws");
+    `?src=${encodeURIComponent(source.stream)}`
+  );
+}
+
+// Signs the stream links of the cameras before they are needed, so a camera
+// change does not wait for a round trip to Home Assistant.
+export function presignStreams(hass: HomeAssistant, sources: Array<Pick<StreamSource, "instanceId" | "stream">>): void {
+  for (const source of sources) void signedUrls.get(hass, socketPath(source)).catch(() => undefined);
+}
+
+export async function openSocket(hass: HomeAssistant, source: StreamSource): Promise<WebSocket> {
+  const path = socketPath(source);
+  const url = (await signedUrls.get(hass, path)).replace(/^http/, "ws");
   const ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
   await new Promise<void>((resolve, reject) => {
     ws.onopen = () => resolve();
-    ws.onerror = () =>
+    ws.onerror = () => {
+      signedUrls.forget(path);
       reject(new Error(`Could not open the stream connection to ${source.stream} through Home Assistant`));
+    };
   });
   ws.onerror = null;
   return ws;

@@ -23,4 +23,11 @@ if (!result.success) {
   for (const log of result.logs) console.error(log);
   process.exit(1);
 }
+// Lit's development build is slower and warns in every browser console. Bun
+// picks it unless NODE_ENV is "production" (see the build script).
+const bundle = await result.outputs[0].text();
+if (bundle.includes("Lit is in dev mode")) {
+  console.error("The bundle has Lit's development build: run `npm run build`, which sets NODE_ENV=production.");
+  process.exit(1);
+}
 console.log(`Built camera-hub-card.js ${pkg.version}`);
