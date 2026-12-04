@@ -1,7 +1,7 @@
 // The buttons over the video that change how much of the screen the card
 // uses. They take no layout space, so hidden parts leave none behind.
 
-export type ViewAction = "cameras" | "alerts" | "expand" | "fullscreen";
+export type ViewAction = "cast" | "cameras" | "alerts" | "expand" | "fullscreen";
 
 export interface ViewState {
   phone: boolean;
@@ -15,6 +15,8 @@ export interface ViewState {
   fullscreen: boolean;
   // The browser can show an element fullscreen (not on an iPhone).
   fullscreenEnabled: boolean;
+  // Home Assistant has a Cast device to show cameras on a TV.
+  castEnabled: boolean;
 }
 
 export interface ViewButton {
@@ -27,6 +29,7 @@ export interface ViewButton {
 
 export function viewButtons(state: ViewState): ViewButton[] {
   const buttons: ViewButton[] = [];
+  if (state.castEnabled) buttons.push({ action: "cast", icon: "mdi:cast", label: "Cast", dot: false });
   // On a phone the cameras and the alerts are tabs.
   if (!state.phone) {
     if (!state.timelineOpen) {

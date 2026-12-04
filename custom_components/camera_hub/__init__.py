@@ -8,6 +8,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from . import websocket
+from .cast import async_setup_cast
 from .const import DOMAIN
 from .doorbell import DoorbellCoordinator
 from .frontend import async_register_frontend
@@ -26,6 +27,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the parts that do not depend on a config entry."""
     await async_register_frontend(hass)
     websocket.async_register(hass)
+    await async_setup_cast(hass)
     async_register_services(hass)
     return True
 

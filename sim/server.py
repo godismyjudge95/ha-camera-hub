@@ -109,6 +109,8 @@ class Sim:
         self.states: dict[str, dict[str, Any]] = {}
         self.clients: set[HaClient] = set()
         self.live_streams: set[web.WebSocketResponse] = set()
+        # The cameras cast to a TV (camera_hub/cast/*).
+        self.cast: dict[str, Any] = {"cameras": [], "player": None}
 
     async def start(self) -> None:
         self.session = aiohttp.ClientSession(
@@ -131,6 +133,10 @@ class Sim:
                     "switch_entity": "switch.camera_hub_front_notifications",
                     "paused_until_entity": "sensor.camera_hub_front_paused_until",
                 }
+            ],
+            "cast_targets": [
+                {"entity_id": "media_player.den_tv", "name": "Den TV"},
+                {"entity_id": "media_player.kitchen_display", "name": "Kitchen display"},
             ],
             "doorbell": {
                 "camera": doorbell,
@@ -208,6 +214,7 @@ class HaClient:
         self.ws = ws
         self.entity_subs: set[int] = set()
         self.review_subs: set[int] = set()
+        self.cast_subs: set[int] = set()
 
     def send(self, message: dict[str, Any]) -> None:
         if not self.ws.closed:
@@ -220,6 +227,10 @@ class HaClient:
     def push_review(self, raw: str) -> None:
         for sub in self.review_subs:
             self.send({"id": sub, "type": "event", "event": raw})
+
+    def push_cast(self) -> None:
+        for sub in self.cast_subs:
+            self.send({"id": sub, "type": "event", "event": self.sim.cast})
 
     async def handle(self, message: dict[str, Any]) -> None:
         if SETTINGS["ha_latency_ms"]:
@@ -264,7 +275,22 @@ class HaClient:
         if kind == "frigate/reviews/subscribe":
             self.review_subs.add(msg_id)
             return None
+        if kind == "camera_hub/cast/subscribe":
+            self.cast_subs.add(msg_id)
+            # The list follows the result, as in Home Assistant.
+            asyncio.get_running_loop().call_later(0.05, self.push_cast)
+            return None
+        if kind == "camera_hub/cast/start":
+            LOG.info("cast %s to %s", message["cameras"], message["entity_id"])
+            sim.cast = {"cameras": message["cameras"], "player": message["entity_id"]}
+            for client in sim.clients:
+                client.push_cast()
+            return None
+        if kind == "camera_hub/cast/stop":
+            LOG.info("cast stopped on %s", message["entity_id"])
+            return None
         if kind == "unsubscribe_events":
+            self.cast_subs.discard(message.get("subscription"))
             self.review_subs.discard(message.get("subscription"))
             self.entity_subs.discard(message.get("subscription"))
             return None
@@ -316,6 +342,8 @@ def sim_of(request: web.Request) -> Sim:
 
 
 @routes.get("/")
+# A dashboard view path, as in Home Assistant, which the Cast dialog casts.
+@routes.get("/dashboard-cameras/{view}")
 async def index(_: web.Request) -> web.FileResponse:
     return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 

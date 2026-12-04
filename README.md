@@ -33,7 +33,8 @@ notifications for Frigate's person alerts.
 - Pin cameras with the pin button on a tile or under the video. Two or more
   pinned cameras play together in a grid, each on its detect stream unless
   its cell is wider than 960 px. A tap on a cell shows that camera alone;
-  the "Pinned" tile shows the grid again. Each device remembers its pins.
+  the "Pinned" tile shows the grid again. A new pin shows the pinned cameras
+  at once. Each device remembers its pins.
 - The card returns to the pinned cameras (or, without pins, to its default
   camera) when nobody touches it.
 - Pauses of the notifications, per zone. On a tablet they open from the
@@ -43,6 +44,12 @@ notifications for Frigate's person alerts.
   device, "Expand" (the card covers Home Assistant's header and sidebar) and
   "Fullscreen" (the card covers the whole screen; not on an iPhone). Escape
   ends both.
+- "Cast" (with a Google Cast device in Home Assistant's Cast integration):
+  choose the TV and tick the cameras, then "Cast" shows this dashboard view
+  on the TV with only those cameras, one over the whole screen or a grid.
+  The TV follows a new choice without a new cast; "Stop casting" closes it.
+  Home Assistant keeps one camera list for the TV. Only an administrator can
+  cast. The doorbell screen also shows on the TV.
 - A doorbell screen over every card when the doorbell rings or a person comes
   to the door.
 
@@ -79,7 +86,9 @@ zone. The phone updates that notification in place instead of alerting again.
 
    Optional: `main_camera: camera.porch` shows another default camera on this card.
 
-The integration loads the card on every dashboard. You do not add a resource.
+The integration loads the card on every dashboard. It also keeps the card in
+the dashboard resources, which Home Assistant Cast loads. With dashboard
+resources in YAML mode, add the resource that the log gives at start-up.
 After an update, a card that a browser or app cached reloads the page once by
 itself.
 

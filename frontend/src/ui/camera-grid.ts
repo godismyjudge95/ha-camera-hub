@@ -20,6 +20,7 @@ export class CameraGrid extends LitElement {
     suspended: { attribute: false },
     phone: { attribute: false },
     wholeScreen: { attribute: false },
+    plain: { attribute: false },
     shape: { state: true },
   };
 
@@ -32,6 +33,8 @@ export class CameraGrid extends LitElement {
   // The card covers the screen (expanded or fullscreen), so on a phone the
   // grid starts higher and gets more height.
   declare wholeScreen: boolean;
+  // The cells have no rounded, clipped corners (see GridCell.plain).
+  declare plain: boolean;
   declare shape: GridShape | undefined;
 
   private readonly resizeObserver = new ResizeObserver(() => this.measure());
@@ -43,6 +46,7 @@ export class CameraGrid extends LitElement {
     this.suspended = false;
     this.phone = false;
     this.wholeScreen = false;
+    this.plain = false;
   }
 
   override connectedCallback(): void {
@@ -94,6 +98,7 @@ export class CameraGrid extends LitElement {
             .stream=${cellStream(camera, shape.cellWidth)}
             .snapshotRefresh=${this.snapshotRefresh}
             .suspended=${this.suspended}
+            .plain=${this.plain}
           ></camera-hub-grid-cell>`,
         )}
       </div>

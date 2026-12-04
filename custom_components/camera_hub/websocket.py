@@ -12,6 +12,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import slugify
 import voluptuous as vol
 
+from .cast import cast_targets
 from .const import (
     CONF_CAMERAS,
     CONF_DEFAULT_CAMERA,
@@ -108,6 +109,7 @@ async def ws_get_config(
             "return_after_seconds": options.get(CONF_RETURN_AFTER, DEFAULT_RETURN_AFTER),
             "zones": zones,
             "doorbell": _doorbell(hass, registry, entry),
+            "cast_targets": cast_targets(hass),
         },
     )
 

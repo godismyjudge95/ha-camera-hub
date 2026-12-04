@@ -67,6 +67,13 @@ export interface HubConfig {
   return_after_seconds: number;
   zones: HubZone[];
   doorbell: HubDoorbell | null;
+  // The media players of Home Assistant's Cast integration.
+  cast_targets: CastTarget[];
+}
+
+export interface CastTarget {
+  entity_id: string;
+  name: string;
 }
 
 export interface HubDoorbell {

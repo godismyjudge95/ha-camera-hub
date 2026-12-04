@@ -14,3 +14,32 @@ export function togglePin(pinned: readonly string[], entityId: string): string[]
 export function pinnedCameras(pinned: readonly string[], cameras: readonly HubCamera[]): HubCamera[] {
   return pinned.flatMap((id) => cameras.find((camera) => camera.entity_id === id) ?? []);
 }
+
+// What the card shows: the camera in the main view, or the pinned grid. In
+// the grid `selected` stays, for what acts on one camera (the timeline).
+export interface PinView {
+  pinned: string[];
+  selected: string | undefined;
+  gridOpen: boolean;
+}
+
+// The pinned view: two or more pinned cameras in the grid, else the pinned
+// camera, else `defaultCamera`.
+export function homeView(view: PinView, cameras: readonly HubCamera[], defaultCamera?: string): PinView {
+  const pinned = pinnedCameras(view.pinned, cameras);
+  if (pinned.length > 1) return { ...view, gridOpen: true, selected: view.selected ?? pinned[0].entity_id };
+  return { ...view, gridOpen: false, selected: pinned[0]?.entity_id ?? defaultCamera };
+}
+
+// A new pin shows the pinned view at once, so the user sees what they
+// pinned, also when the idle return is off. Unpinning a camera of the grid
+// shows what stays pinned; unpinning the camera on screen keeps it there.
+export function togglePinView(
+  view: PinView,
+  entityId: string,
+  cameras: readonly HubCamera[],
+  defaultCamera?: string,
+): PinView {
+  const next = { ...view, pinned: togglePin(view.pinned, entityId) };
+  return next.pinned.includes(entityId) || view.gridOpen ? homeView(next, cameras, defaultCamera) : next;
+}

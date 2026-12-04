@@ -1,5 +1,6 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 
+import { isCastReceiver } from "./api/cast";
 import { getHubConfig } from "./api/ha";
 import {
   ALERTS_COLLAPSED_KEY,
@@ -12,11 +13,13 @@ import {
 } from "./device-prefs";
 import type { HomeAssistant, HubCamera, HubConfig, HubZone } from "./ha-types";
 import { IdleTimer } from "./idle";
-import { pinnedCameras, togglePin } from "./pins";
+import { type PinView, homeView, pinnedCameras, togglePinView } from "./pins";
 import { ReviewStore } from "./review-store";
 import type { Review } from "./reviews";
 import { tokens } from "./styles";
 import "./ui/camera-grid";
+import "./ui/cast-dialog";
+import "./ui/cast-screen";
 import "./ui/clip-modal";
 import "./ui/clips-strip";
 import "./ui/doorbell-overlay";
@@ -97,6 +100,7 @@ export class CameraHubCard extends LitElement {
     expanded: { state: true },
     fullscreen: { state: true },
     pausesOpen: { state: true },
+    castCameras: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -119,6 +123,8 @@ export class CameraHubCard extends LitElement {
   declare fullscreen: boolean;
   // Tablet: the panel to pause phone notifications is open.
   declare pausesOpen: boolean;
+  // The Cast dialog is open, with these cameras ticked first.
+  declare castCameras: string[] | undefined;
   // The camera in the main view.
   declare selected: string | undefined;
   // Changes every SNAPSHOT_REFRESH_MS while the page is visible, so the
@@ -138,6 +144,9 @@ export class CameraHubCard extends LitElement {
   declare playbackPosition: number | null;
 
   private cardConfig: CardConfig = { type: "custom:camera-hub-card" };
+  // The card runs on a TV in Home Assistant Cast: it shows the cast cameras
+  // only.
+  private readonly receiver = isCastReceiver();
   private loadStarted = false;
   private readonly idle = new IdleTimer(() => this.showHome());
   private snapshotTimer?: ReturnType<typeof setInterval>;
@@ -174,6 +183,7 @@ export class CameraHubCard extends LitElement {
     this.addEventListener("grid-select", () => (this.gridOpen = true));
     this.addEventListener("clip-open", (event) => this.onClipOpen((event as CustomEvent<Review>).detail));
     this.addEventListener("clip-close", () => (this.openClip = undefined));
+    this.addEventListener("cast-close", () => (this.castCameras = undefined));
     this.addEventListener("clip-prepare", (event) => this.prepareClip((event as CustomEvent<Review>).detail));
     this.addEventListener("timeline-prepare", (event) => {
       this.mainView()?.prefetchRecording((event as CustomEvent<number>).detail);
@@ -213,7 +223,9 @@ export class CameraHubCard extends LitElement {
   // Escape leaves the expanded view, unless a dialog of the card is open
   // (it closes that first). The browser ends fullscreen by itself.
   private readonly onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && this.expanded && !this.openClip && !this.pausesOpen) this.setExpanded(false);
+    if (event.key === "Escape" && this.expanded && !this.openClip && !this.pausesOpen && !this.castCameras) {
+      this.setExpanded(false);
+    }
   };
 
   private readonly onFullscreenChange = () => {
@@ -290,6 +302,7 @@ export class CameraHubCard extends LitElement {
             .map((stream) => ({ instanceId: camera.instance_id, stream })),
         ),
       );
+      if (this.receiver) return;
       const instanceId = config.cameras[0]?.instance_id;
       if (instanceId) {
         this.reviewStore.start(
@@ -369,30 +382,44 @@ export class CameraHubCard extends LitElement {
   // cameras, or the default camera.
   private showHome(): void {
     if (this.load.state !== "ready") return;
-    const pinned = this.pinnedCameras();
-    if (pinned.length > 1) {
-      // The timeline and the controls act on one camera: the last one shown.
-      this.selected ??= pinned[0].entity_id;
-      this.gridOpen = true;
+    this.showView(homeView(this.pinView(), this.load.config.cameras, this.defaultCamera(this.load.config)?.entity_id));
+  }
+
+  private togglePin(entityId: string): void {
+    if (this.load.state !== "ready") return;
+    const view = togglePinView(
+      this.pinView(),
+      entityId,
+      this.load.config.cameras,
+      this.defaultCamera(this.load.config)?.entity_id,
+    );
+    writeList(PINNED_KEY, view.pinned);
+    this.showView(view);
+  }
+
+  private pinView(): PinView {
+    return { pinned: this.pinned, selected: this.selected, gridOpen: this.gridOpen };
+  }
+
+  private showView(view: PinView): void {
+    this.pinned = view.pinned;
+    this.selected = view.selected;
+    this.gridOpen = view.gridOpen;
+    // The grid replaces the timeline, which is of one camera.
+    if (view.gridOpen) {
       this.timelineOpen = false;
       if (this.tab === "timeline") this.tab = "cameras";
-    } else {
-      this.gridOpen = false;
-      this.selected = (pinned[0] ?? this.defaultCamera(this.load.config))?.entity_id;
     }
   }
 
-  // A second pin shows the pinned cameras together at once.
-  private togglePin(entityId: string): void {
-    this.pinned = togglePin(this.pinned, entityId);
-    writeList(PINNED_KEY, this.pinned);
-    if (this.pinned.includes(entityId) && this.pinnedCameras().length > 1) this.showHome();
-  }
-
   override render() {
-    return html`<div
-      class="surface ${this.expanded ? "expanded" : ""} ${this.expanded || this.fullscreen ? "whole-screen" : ""}"
-    >
+    const classes = [
+      "surface",
+      this.expanded ? "expanded" : "",
+      this.expanded || this.fullscreen ? "whole-screen" : "",
+      this.receiver ? "receiver" : "",
+    ];
+    return html`<div class=${classes.join(" ")}>
       ${this.renderContent()}
     </div>`;
   }
@@ -407,6 +434,24 @@ export class CameraHubCard extends LitElement {
       doorbell?.camera && doorbell.active_entity
         ? this.hass.states[doorbell.active_entity]?.state === "on"
         : false;
+    const doorbellOverlay =
+      ringing && doorbell?.camera && doorbell.active_entity
+        ? html`<camera-hub-doorbell-overlay
+            .hass=${this.hass}
+            .camera=${doorbell.camera}
+            .activeEntity=${doorbell.active_entity}
+            .snapshotRefresh=${this.snapshotRefresh}
+          ></camera-hub-doorbell-overlay>`
+        : nothing;
+    if (this.receiver) {
+      return html`<camera-hub-cast-screen
+          .hass=${this.hass}
+          .cameras=${cameras}
+          .snapshotRefresh=${this.snapshotRefresh}
+          .suspended=${ringing}
+        ></camera-hub-cast-screen>
+        ${doorbellOverlay}`;
+    }
     const main = cameras.find((camera) => camera.entity_id === this.selected);
     const pinned = this.pinnedCameras();
     // The timeline is of one camera, so it shows that camera instead.
@@ -477,14 +522,15 @@ export class CameraHubCard extends LitElement {
             .cameraName=${this.cameraByFrigateName(this.openClip.camera)?.name ?? this.openClip.camera}
           ></camera-hub-clip-modal>`
         : nothing}
-      ${ringing && doorbell?.camera && doorbell.active_entity
-        ? html`<camera-hub-doorbell-overlay
+      ${this.castCameras
+        ? html`<camera-hub-cast-dialog
             .hass=${this.hass}
-            .camera=${doorbell.camera}
-            .activeEntity=${doorbell.active_entity}
-            .snapshotRefresh=${this.snapshotRefresh}
-          ></camera-hub-doorbell-overlay>`
+            .cameras=${cameras}
+            .targets=${this.load.config.cast_targets}
+            .chosen=${this.castCameras}
+          ></camera-hub-cast-dialog>`
         : nothing}
+      ${doorbellOverlay}
     `;
   }
 
@@ -560,8 +606,16 @@ export class CameraHubCard extends LitElement {
     });
   }
 
+  // The cameras on screen are ticked first: the pinned ones, or the one in
+  // the main view.
+  private openCast(): void {
+    const pinned = this.pinnedCameras().map((camera) => camera.entity_id);
+    this.castCameras = pinned.length > 0 ? pinned : this.selected ? [this.selected] : [];
+  }
+
   private onViewAction(action: ViewAction): void {
-    if (action === "cameras") this.setRailCollapsed(!this.railCollapsed);
+    if (action === "cast") this.openCast();
+    else if (action === "cameras") this.setRailCollapsed(!this.railCollapsed);
     else if (action === "alerts") this.setAlertsCollapsed(!this.alertsCollapsed);
     else if (action === "expand") this.setExpanded(!this.expanded);
     else this.toggleFullscreen();
@@ -577,6 +631,7 @@ export class CameraHubCard extends LitElement {
       expanded: this.expanded,
       fullscreen: this.fullscreen,
       fullscreenEnabled: document.fullscreenEnabled,
+      castEnabled: this.load.state === "ready" && this.load.config.cast_targets.length > 0,
     });
     return html`<div slot="actions" class="view-actions">
       ${buttons.map(
@@ -712,6 +767,13 @@ export class CameraHubCard extends LitElement {
         box-sizing: border-box;
         overflow: auto;
         border-radius: 0;
+      }
+      /* On a TV (Home Assistant Cast) the cameras fill the screen. Nothing
+         around the video clips it (see GridCell.plain). */
+      .surface.receiver {
+        padding: 0;
+        border-radius: 0;
+        background: #000;
       }
       .surface.expanded {
         position: fixed;
@@ -938,6 +1000,8 @@ registry.customCards.push({
   description: "Live cameras, clips and alerts from Frigate.",
 });
 
-startDoorbellNavigator();
+// The TV is not the wall tablet, and it has no Home Assistant app to change
+// the page in.
+if (!isCastReceiver()) startDoorbellNavigator();
 
 console.info(`Camera Hub card ${__CARD_VERSION__}`);

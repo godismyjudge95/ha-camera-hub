@@ -14,6 +14,7 @@ export class GridCell extends LitElement {
     stream: { attribute: false },
     snapshotRefresh: { attribute: false },
     suspended: { attribute: false },
+    plain: { attribute: false },
     status: { state: true },
   };
 
@@ -25,6 +26,9 @@ export class GridCell extends LitElement {
   // Another player shows a camera over the grid (the doorbell): the video
   // stops, so a slow device decodes fewer streams.
   declare suspended: boolean;
+  // No rounded, clipped corners around the video. A Chromecast (Home
+  // Assistant Cast) showed a black picture for video in a clipped box.
+  declare plain: boolean;
   declare status: PlayerStatus;
 
   private player?: LivePlayer;
@@ -32,6 +36,7 @@ export class GridCell extends LitElement {
   constructor() {
     super();
     this.suspended = false;
+    this.plain = false;
     this.status = { state: "connecting" };
   }
 
@@ -91,7 +96,7 @@ export class GridCell extends LitElement {
         ? `Trying again in ${this.status.inSeconds} s`
         : undefined;
     return html`
-      <button class="cell" aria-label="Show ${this.camera.name}" @click=${() => this.select()}>
+      <button class="cell ${this.plain ? "plain" : ""}" aria-label="Show ${this.camera.name}" @click=${() => this.select()}>
         <video class=${playing ? "on" : ""} muted playsinline autoplay></video>
         ${offline
           ? nothing
@@ -129,6 +134,10 @@ export class GridCell extends LitElement {
         font: inherit;
         cursor: pointer;
         touch-action: manipulation;
+      }
+      .cell.plain {
+        border-radius: 0;
+        overflow: visible;
       }
       video,
       .snapshot {

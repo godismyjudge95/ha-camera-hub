@@ -11,6 +11,7 @@ const tablet: ViewState = {
   expanded: false,
   fullscreen: false,
   fullscreenEnabled: true,
+  castEnabled: false,
 };
 
 const labels = (state: ViewState) => viewButtons(state).map((button) => button.label);
@@ -43,4 +44,9 @@ test("a hidden part shows the red dot while an alert goes on", () => {
     ["Exit expanded view", false],
     ["Fullscreen", false],
   ]);
+});
+
+test("with a Cast device every layout can cast", () => {
+  expect(labels({ ...tablet, castEnabled: true })[0]).toBe("Cast");
+  expect(labels({ ...tablet, phone: true, castEnabled: true })).toEqual(["Cast", "Expand", "Fullscreen"]);
 });
