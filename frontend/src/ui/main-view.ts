@@ -78,7 +78,6 @@ export class MainView extends LitElement {
     duration: { state: true },
     rate: { state: true },
     controlsVisible: { state: true },
-    fullscreen: { state: true },
     talkUpdate: { state: true },
     ptzOpen: { state: true },
     suspended: { attribute: false },
@@ -111,7 +110,6 @@ export class MainView extends LitElement {
   declare duration: number;
   declare rate: number;
   declare controlsVisible: boolean;
-  declare fullscreen: boolean;
   declare talkUpdate: TalkUpdate;
   declare ptzOpen: boolean;
   // Another player shows a camera over the view (the doorbell): the live
@@ -152,7 +150,6 @@ export class MainView extends LitElement {
     this.duration = 0;
     this.rate = 1;
     this.controlsVisible = false;
-    this.fullscreen = false;
     this.talkUpdate = { phase: "idle", level: 0 };
     this.ptzOpen = false;
     this.suspended = false;
@@ -170,10 +167,6 @@ export class MainView extends LitElement {
     }
   };
 
-  private readonly onFullscreenChange = () => {
-    this.fullscreen = document.fullscreenElement === this.frame;
-  };
-
   private get frame(): HTMLElement | null {
     return this.renderRoot.querySelector(".frame");
   }
@@ -185,7 +178,6 @@ export class MainView extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    document.addEventListener("fullscreenchange", this.onFullscreenChange);
     // A view that comes back (for example after a layout change) starts live.
     if (this.players.length) {
       this.startLive();
@@ -196,7 +188,6 @@ export class MainView extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
-    document.removeEventListener("fullscreenchange", this.onFullscreenChange);
     clearTimeout(this.hideTimer);
     clearTimeout(this.noticeTimer);
     clearInterval(this.recordTimer);
@@ -476,9 +467,6 @@ export class MainView extends LitElement {
       case "live":
         this.goLive();
         break;
-      case "fullscreen":
-        void this.toggleFullscreen();
-        break;
       case "talk-start": {
         const source = this.source();
         const reason = talkUnavailableReason();
@@ -640,22 +628,6 @@ export class MainView extends LitElement {
     </div>`;
   }
 
-  private async toggleFullscreen(): Promise<void> {
-    const frame = this.frame;
-    if (!frame) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen();
-    } else if (frame.requestFullscreen) {
-      await frame.requestFullscreen();
-    } else {
-      // iOS has no element full screen; its video player is the fallback.
-      const video = (this.playback ? this.vodVideo : this.renderRoot.querySelectorAll("video.live")[this.shown]) as
-        | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
-        | null;
-      video?.webkitEnterFullscreen?.();
-    }
-  }
-
   private talkState(): TalkState | undefined {
     if (!this.camera?.talk) return undefined;
     const reason = talkUnavailableReason();
@@ -714,16 +686,24 @@ export class MainView extends LitElement {
         <div class="overlay top">
           ${live
             ? html`<span class="badge ${playing ? "live" : ""}">
-                <span class="dot"></span>${playing ? "Live" : offline ? "Offline" : "Connecting"}
+                <span class=${!playing && !offline && snapshot ? "badge-spinner" : "dot"}></span>${playing
+                  ? "Live"
+                  : offline
+                    ? "Offline"
+                    : "Connecting"}
               </span>`
             : html`<span class="badge recording"><ha-icon icon="mdi:history"></ha-icon>${clock}</span>`}
           <span class="name">${camera?.name ?? ""}</span>
           ${this.pinned ? html`<ha-icon class="pinned" icon="mdi:pin" title="Pinned"></ha-icon>` : nothing}
-          ${this.zoom.scale > 1
-            ? html`<button class="zoom-chip" aria-label="Show the whole picture" @click=${() => this.zoomPan?.reset()}>
-                ${this.zoom.scale.toFixed(1)}×<ha-icon icon="mdi:close"></ha-icon>
-              </button>`
-            : nothing}
+          <div class="end">
+            ${this.zoom.scale > 1
+              ? html`<button class="zoom-chip" aria-label="Show the whole picture" @click=${() => this.zoomPan?.reset()}>
+                  ${this.zoom.scale.toFixed(1)}×<ha-icon icon="mdi:close"></ha-icon>
+                </button>`
+              : nothing}
+            <!-- The card's buttons for the layout (show cameras, expand). -->
+            <slot name="actions"></slot>
+          </div>
         </div>
         ${this.renderRecording()} ${this.renderSavePanel()}
         ${message || this.notice ? html`<div class="message">${message ?? this.notice}</div>` : nothing}
@@ -731,9 +711,7 @@ export class MainView extends LitElement {
         ${live && this.ptzOpen && camera?.ptz
           ? html`<camera-hub-ptz-pad class="ptz" .hass=${this.hass} .camera=${camera}></camera-hub-ptz-pad>`
           : nothing}
-        ${!playing && !offline && !message
-          ? html`<div class="spinner ${snapshot ? "corner" : ""}"></div>`
-          : nothing}
+        ${!playing && !offline && !message && !snapshot ? html`<div class="spinner"></div>` : nothing}
       </div>
         <div class="chrome ${showChrome ? "visible" : ""}" @control=${this.onControl}>
           <div class="shade bottom"></div>
@@ -745,7 +723,6 @@ export class MainView extends LitElement {
             .duration=${this.duration}
             .clockStart=${this.playback?.windowStart}
             .rate=${this.rate}
-            .fullscreen=${this.fullscreen}
             .rewinding=${this.timelineOpen}
             .talk=${live ? this.talkState() : undefined}
             .ptz=${live && (camera?.ptz ?? false)}
@@ -781,10 +758,6 @@ export class MainView extends LitElement {
         background: #000;
         border-radius: var(--ch-radius-main);
         overflow: hidden;
-      }
-      .frame:fullscreen {
-        aspect-ratio: auto;
-        border-radius: 0;
       }
       .stage {
         position: absolute;
@@ -852,8 +825,13 @@ export class MainView extends LitElement {
         color: var(--ch-accent);
         filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
       }
-      .zoom-chip {
+      .end {
         margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .zoom-chip {
         display: inline-flex;
         align-items: center;
         gap: 4px;
@@ -973,15 +951,14 @@ export class MainView extends LitElement {
         background: rgba(0, 0, 0, 0.6);
         font-size: 14px;
       }
-      /* Over a snapshot the spinner moves out of the way. */
-      .spinner.corner {
-        top: 18px;
-        left: auto;
-        right: 18px;
-        width: 22px;
-        height: 22px;
-        margin: 0;
-        border-width: 2px;
+      /* Over a snapshot the spinner is small, in the badge. */
+      .badge-spinner {
+        width: 8px;
+        height: 8px;
+        border: 2px solid rgba(255, 255, 255, 0.25);
+        border-top-color: var(--ch-text);
+        border-radius: 50%;
+        animation: ch-spin 0.9s linear infinite;
       }
       .ptz {
         position: absolute;

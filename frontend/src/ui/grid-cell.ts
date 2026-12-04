@@ -3,7 +3,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { isCameraOffline, snapshotUrl } from "../api/snapshot";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { LivePlayer, type PlayerStatus } from "../player/live-player";
-import { spinnerStyles, tokens } from "../styles";
+import { tokens } from "../styles";
 
 // One camera of the pinned grid: its live video, without controls. A tap
 // shows the camera in the main view, with all its controls.
@@ -101,16 +101,16 @@ export class GridCell extends LitElement {
               alt=""
               draggable="false"
             />`}
-        <span class="label"><span class="dot ${playing ? "live" : ""}"></span>${this.camera.name}</span>
+        <span class="label">
+          <span class=${playing || offline ? `dot ${playing ? "live" : ""}` : "label-spinner"}></span>${this.camera.name}
+        </span>
         ${message ? html`<span class="message">${message}</span>` : nothing}
-        ${!playing && !offline ? html`<span class="spinner corner"></span>` : nothing}
       </button>
     `;
   }
 
   static override styles = [
     tokens,
-    spinnerStyles,
     css`
       :host {
         display: block;
@@ -190,14 +190,19 @@ export class GridCell extends LitElement {
         background: rgba(0, 0, 0, 0.6);
         font-size: 13px;
       }
-      .spinner.corner {
-        top: 12px;
-        left: auto;
-        right: 12px;
-        width: 20px;
-        height: 20px;
-        margin: 0;
-        border-width: 2px;
+      .label-spinner {
+        flex: none;
+        width: 8px;
+        height: 8px;
+        border: 2px solid rgba(255, 255, 255, 0.25);
+        border-top-color: var(--ch-text);
+        border-radius: 50%;
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
       }
     `,
   ];

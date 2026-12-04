@@ -1,0 +1,46 @@
+import { expect, test } from "bun:test";
+
+import { type ViewState, viewButtons } from "../src/ui/view-actions";
+
+const tablet: ViewState = {
+  phone: false,
+  timelineOpen: false,
+  camerasHidden: false,
+  alertsHidden: false,
+  alerting: false,
+  expanded: false,
+  fullscreen: false,
+  fullscreenEnabled: true,
+};
+
+const labels = (state: ViewState) => viewButtons(state).map((button) => button.label);
+
+test("a tablet can hide the cameras and the alerts, expand and go fullscreen", () => {
+  expect(labels(tablet)).toEqual(["Hide cameras", "Hide recent alerts", "Expand", "Fullscreen"]);
+});
+
+test("a phone has tabs for the cameras and the alerts", () => {
+  expect(labels({ ...tablet, phone: true })).toEqual(["Expand", "Fullscreen"]);
+});
+
+test("without the Fullscreen API only Expand is offered", () => {
+  expect(labels({ ...tablet, phone: true, fullscreenEnabled: false })).toEqual(["Expand"]);
+});
+
+test("in fullscreen there is nothing to expand", () => {
+  expect(labels({ ...tablet, fullscreen: true })).toEqual(["Hide cameras", "Hide recent alerts", "Exit fullscreen"]);
+});
+
+test("the open timeline keeps the camera column", () => {
+  expect(labels({ ...tablet, timelineOpen: true })).toEqual(["Hide recent alerts", "Expand", "Fullscreen"]);
+});
+
+test("a hidden part shows the red dot while an alert goes on", () => {
+  const buttons = viewButtons({ ...tablet, camerasHidden: true, alertsHidden: true, alerting: true, expanded: true });
+  expect(buttons.map((button) => [button.label, button.dot])).toEqual([
+    ["Show cameras", true],
+    ["Show recent alerts", true],
+    ["Exit expanded view", false],
+    ["Fullscreen", false],
+  ]);
+});

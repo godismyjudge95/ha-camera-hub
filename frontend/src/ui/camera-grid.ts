@@ -4,20 +4,22 @@ import { repeat } from "lit/directives/repeat.js";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { tokens } from "../styles";
 import "./grid-cell";
-import { type GridShape, cellStream, gridShape } from "./grid-layout";
+import { type GridShape, cellStream, gridShape, phoneGridMaxHeight } from "./grid-layout";
 
 const GAP = 8;
 
 // The pinned cameras live, side by side. The grid takes the width of the
-// main view and at most its height (`--ch-main-max-height`, on a phone
-// `--ch-grid-max-height`), and picks the columns that give the cells the
-// most room. Each cell plays the stream that suits its size.
+// main view and at most its height (`--ch-main-max-height`; on a phone see
+// phoneGridMaxHeight), and picks the columns that give the cells the most
+// room. Each cell plays the stream that suits its size.
 export class CameraGrid extends LitElement {
   static override properties = {
     hass: { attribute: false },
     cameras: { attribute: false },
     snapshotRefresh: { attribute: false },
     suspended: { attribute: false },
+    phone: { attribute: false },
+    wholeScreen: { attribute: false },
     shape: { state: true },
   };
 
@@ -25,6 +27,11 @@ export class CameraGrid extends LitElement {
   declare cameras: HubCamera[];
   declare snapshotRefresh: number;
   declare suspended: boolean;
+  // The card uses the phone layout: the grid sits above the tabs.
+  declare phone: boolean;
+  // The card covers the screen (expanded or fullscreen), so on a phone the
+  // grid starts higher and gets more height.
+  declare wholeScreen: boolean;
   declare shape: GridShape | undefined;
 
   private readonly resizeObserver = new ResizeObserver(() => this.measure());
@@ -34,6 +41,8 @@ export class CameraGrid extends LitElement {
     super();
     this.cameras = [];
     this.suspended = false;
+    this.phone = false;
+    this.wholeScreen = false;
   }
 
   override connectedCallback(): void {
@@ -51,17 +60,17 @@ export class CameraGrid extends LitElement {
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has("cameras")) this.measure();
+    if (changed.has("cameras") || changed.has("phone") || changed.has("wholeScreen")) this.measure();
   }
 
   private measure(): void {
-    const maxHeight = parseFloat(getComputedStyle(this).maxHeight);
-    const shape = gridShape(
-      this.cameras.length,
-      this.clientWidth,
-      Number.isFinite(maxHeight) ? maxHeight : Infinity,
-      GAP,
-    );
+    const limit = parseFloat(getComputedStyle(this).maxHeight);
+    const maxHeight = Number.isFinite(limit)
+      ? limit
+      : this.phone
+        ? phoneGridMaxHeight(window.innerHeight, this.getBoundingClientRect().top)
+        : Infinity;
+    const shape = gridShape(this.cameras.length, this.clientWidth, maxHeight, GAP);
     if (shape.columns !== this.shape?.columns || shape.cellWidth !== this.shape?.cellWidth) this.shape = shape;
   }
 
@@ -75,6 +84,7 @@ export class CameraGrid extends LitElement {
         class="grid"
         style="grid-template-columns: repeat(${shape.columns}, ${shape.cellWidth}px); gap: ${GAP}px"
       >
+        <slot name="actions"></slot>
         ${repeat(
           this.cameras,
           (camera) => camera.entity_id,
@@ -95,11 +105,21 @@ export class CameraGrid extends LitElement {
     css`
       :host {
         display: block;
-        max-height: var(--ch-main-max-height, var(--ch-grid-max-height, none));
+        max-height: var(--ch-main-max-height, none);
       }
       .grid {
+        position: relative;
         display: grid;
-        justify-content: center;
+        width: fit-content;
+        margin-inline: auto;
+      }
+      /* The card's buttons for the layout, over the top right cell. */
+      slot[name="actions"] {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        z-index: 1;
+        display: block;
       }
     `,
   ];

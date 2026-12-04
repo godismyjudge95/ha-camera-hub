@@ -30,7 +30,6 @@ export class ClipModal extends LitElement {
     position: { state: true },
     duration: { state: true },
     rate: { state: true },
-    fullscreen: { state: true },
     notice: { state: true },
   };
 
@@ -48,7 +47,6 @@ export class ClipModal extends LitElement {
   declare position: number;
   declare duration: number;
   declare rate: number;
-  declare fullscreen: boolean;
   declare notice: string | undefined;
 
   private player?: VodPlayer;
@@ -64,15 +62,10 @@ export class ClipModal extends LitElement {
     this.position = 0;
     this.duration = 0;
     this.rate = 1;
-    this.fullscreen = false;
   }
 
   private readonly onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") this.close();
-  };
-
-  private readonly onFullscreenChange = () => {
-    this.fullscreen = document.fullscreenElement === this.frame;
   };
 
   private get video(): HTMLVideoElement | null {
@@ -86,13 +79,11 @@ export class ClipModal extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener("keydown", this.onKeyDown);
-    document.addEventListener("fullscreenchange", this.onFullscreenChange);
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener("keydown", this.onKeyDown);
-    document.removeEventListener("fullscreenchange", this.onFullscreenChange);
     clearTimeout(this.noticeTimer);
     this.zoomPan?.destroy();
     this.player?.close();
@@ -172,10 +163,6 @@ export class ClipModal extends LitElement {
       case "unmute":
         this.muted = false;
         break;
-      case "fullscreen":
-        if (document.fullscreenElement) void document.exitFullscreen();
-        else void this.frame?.requestFullscreen?.();
-        break;
       case "snapshot":
         void this.save(() =>
           saveFrame(video, fileName(this.cameraName, this.review.start_time + video.currentTime - 2, "jpg")),
@@ -252,7 +239,6 @@ export class ClipModal extends LitElement {
               .position=${this.position}
               .duration=${this.duration}
               .rate=${this.rate}
-              .fullscreen=${this.fullscreen}
             ></camera-hub-player-controls>
           </div>
         </div>
@@ -319,10 +305,6 @@ export class ClipModal extends LitElement {
         border-radius: var(--ch-radius-main);
         overflow: hidden;
         background: #000;
-      }
-      .video:fullscreen {
-        aspect-ratio: auto;
-        border-radius: 0;
       }
       .stage {
         position: absolute;

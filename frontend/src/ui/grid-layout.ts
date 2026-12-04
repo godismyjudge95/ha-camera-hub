@@ -6,6 +6,17 @@ const ASPECT = 16 / 9;
 // the main stream (up to 2960x1668). A wider cell plays the main stream.
 export const MAIN_STREAM_MIN_WIDTH = 960;
 
+// Phone: under the sticky grid stay the tab bar (about 70 px) and a strip of
+// the open tab, so the tabs stay usable.
+const PHONE_BELOW_GRID = 70 + 140;
+
+// Phone: the most height the grid can take, from its top on screen. Up to
+// this height each pinned camera keeps the full width, as one camera alone
+// does; more cameras than fit make the cells smaller.
+export function phoneGridMaxHeight(viewportHeight: number, gridTop: number): number {
+  return Math.max(0, viewportHeight - gridTop - PHONE_BELOW_GRID);
+}
+
 export interface GridShape {
   columns: number;
   // The width of one 16:9 cell, in CSS pixels.

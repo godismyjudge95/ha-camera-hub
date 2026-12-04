@@ -25,6 +25,7 @@ import "./ui/main-view";
 import "./ui/pause-bar";
 import "./ui/tile-rail";
 import "./ui/vertical-timeline";
+import { type ViewAction, viewButtons } from "./ui/view-actions";
 import { startDoorbellNavigator } from "./doorbell-navigator";
 import { errorMessage } from "./errors";
 import { trackHeaderHeight } from "./ha-header";
@@ -93,6 +94,8 @@ export class CameraHubCard extends LitElement {
     gridOpen: { state: true },
     railCollapsed: { state: true },
     alertsCollapsed: { state: true },
+    expanded: { state: true },
+    fullscreen: { state: true },
     pausesOpen: { state: true },
   };
 
@@ -103,12 +106,17 @@ export class CameraHubCard extends LitElement {
   declare pinned: string[];
   // The main view shows the pinned cameras together. It needs two or more.
   declare gridOpen: boolean;
-  // Tablet: the camera grid is folded into a narrow button. Each device
-  // remembers it.
+  // Tablet: the camera tiles are hidden, so the video gets the full width.
+  // Each device remembers it.
   declare railCollapsed: boolean;
-  // Tablet: the recent alerts are folded into a narrow bar, so the video
-  // gets more height. Each device remembers it.
+  // Tablet: the recent alerts are hidden, so the video gets more height.
+  // Each device remembers it.
   declare alertsCollapsed: boolean;
+  // The card covers Home Assistant's header and sidebar, in the browser's
+  // top layer.
+  declare expanded: boolean;
+  // The card is the browser's fullscreen element.
+  declare fullscreen: boolean;
   // Tablet: the panel to pause phone notifications is open.
   declare pausesOpen: boolean;
   // The camera in the main view.
@@ -147,6 +155,8 @@ export class CameraHubCard extends LitElement {
     this.gridOpen = false;
     this.railCollapsed = readFlag(RAIL_COLLAPSED_KEY);
     this.alertsCollapsed = readFlag(ALERTS_COLLAPSED_KEY);
+    this.expanded = false;
+    this.fullscreen = false;
     this.pausesOpen = false;
     this.snapshotRefresh = Date.now();
     this.reviewsRevision = 0;
@@ -200,10 +210,32 @@ export class CameraHubCard extends LitElement {
     if (!document.hidden) this.refreshSnapshots();
   };
 
+  // Escape leaves the expanded view, unless a dialog of the card is open
+  // (it closes that first). The browser ends fullscreen by itself.
+  private readonly onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && this.expanded && !this.openClip && !this.pausesOpen) this.setExpanded(false);
+  };
+
+  private readonly onFullscreenChange = () => {
+    this.fullscreen = this.surface !== null && this.shadowRoot?.fullscreenElement === this.surface;
+  };
+
+  // Everything the card shows, also its dialogs and the doorbell screen, so
+  // they stay visible when this element is expanded or fullscreen.
+  private get surface(): HTMLElement | null {
+    return this.renderRoot.querySelector<HTMLElement>(".surface");
+  }
+
+  override firstUpdated(): void {
+    this.resizeObserver.observe(this.surface!);
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    this.resizeObserver.observe(this);
+    document.addEventListener("keydown", this.onKeyDown);
+    document.addEventListener("fullscreenchange", this.onFullscreenChange);
+    if (this.surface) this.resizeObserver.observe(this.surface);
     this.stopHeaderTracking = trackHeaderHeight(this);
     this.refreshSnapshots();
     if (this.load.state === "ready") this.idle.restart();
@@ -216,6 +248,12 @@ export class CameraHubCard extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    document.removeEventListener("keydown", this.onKeyDown);
+    document.removeEventListener("fullscreenchange", this.onFullscreenChange);
+    // A removed popover closes; without the attribute the card shows
+    // again when it comes back.
+    this.surface?.removeAttribute("popover");
+    this.expanded = false;
     clearInterval(this.snapshotTimer);
     clearInterval(this.shiftTimer);
     this.resizeObserver.disconnect();
@@ -352,6 +390,14 @@ export class CameraHubCard extends LitElement {
   }
 
   override render() {
+    return html`<div
+      class="surface ${this.expanded ? "expanded" : ""} ${this.expanded || this.fullscreen ? "whole-screen" : ""}"
+    >
+      ${this.renderContent()}
+    </div>`;
+  }
+
+  private renderContent() {
     if (this.load.state === "loading") return html`<div class="notice">Loading cameras…</div>`;
     if (this.load.state === "error") {
       return html`<div class="notice">Camera Hub is not available: ${this.load.message}</div>`;
@@ -371,13 +417,17 @@ export class CameraHubCard extends LitElement {
         .filter((review) => review.end_time === null)
         .map((review) => review.camera),
     );
+    const actions = this.viewActions(alerting.size > 0);
     const mainView = gridShown
       ? html`<camera-hub-camera-grid
           .hass=${this.hass}
           .cameras=${pinned}
           .snapshotRefresh=${this.snapshotRefresh}
           .suspended=${ringing}
-        ></camera-hub-camera-grid>`
+          .phone=${this.phone}
+          .wholeScreen=${this.expanded || this.fullscreen}
+          >${actions}</camera-hub-camera-grid
+        >`
       : html`<camera-hub-main-view
           .hass=${this.hass}
           .camera=${main}
@@ -385,7 +435,8 @@ export class CameraHubCard extends LitElement {
           .timelineOpen=${timelineShown}
           .pinned=${main !== undefined && this.pinned.includes(main.entity_id)}
           .suspended=${ringing}
-        ></camera-hub-main-view>`;
+          >${actions}</camera-hub-main-view
+        >`;
     const tiles = html`<camera-hub-tile-rail
       .hass=${this.hass}
       .cameras=${cameras}
@@ -412,19 +463,12 @@ export class CameraHubCard extends LitElement {
       .store=${this.reviewStore}
       .layout=${this.phone ? "list" : "row"}
     >
-      ${this.phone
-        ? nothing
-        : html`<div slot="actions" class="strip-actions">
-            ${this.pausesButton()}
-            <button class="pill-button" @click=${() => this.setAlertsCollapsed(true)}>
-              Hide<ha-icon icon="mdi:chevron-down"></ha-icon>
-            </button>
-          </div>`}
+      ${this.phone ? nothing : this.pausesButton()}
     </camera-hub-clips-strip>`;
     return html`
       ${this.phone
         ? this.renderPhone(mainView, tiles, alerts, timeline, pause, alerting.size > 0)
-        : this.renderTablet(mainView, tiles, alerts, timeline, pause, main, alerting.size > 0)}
+        : this.renderTablet(mainView, tiles, alerts, timeline, pause, main)}
       ${this.openClip
         ? html`<camera-hub-clip-modal
             .hass=${this.hass}
@@ -464,6 +508,7 @@ export class CameraHubCard extends LitElement {
           ? `${paused[0].name} paused`
           : `${paused.length} zones paused`;
     return html`<button
+      slot="actions"
       class="pill-button ${paused.length ? "paused" : ""}"
       @click=${() => (this.pausesOpen = true)}
     >
@@ -481,6 +526,75 @@ export class CameraHubCard extends LitElement {
     writeFlag(ALERTS_COLLAPSED_KEY, collapsed);
   }
 
+  // The top layer (a manual popover) is above Home Assistant's header and
+  // sidebar whatever its containers do: a fixed position alone would stay
+  // inside an ancestor with a transform or containment. The popover
+  // attribute is only set while expanded, because a closed popover is not
+  // shown at all. Browsers without popovers (Chrome before 114) get the
+  // fixed position only.
+  private setExpanded(expanded: boolean): void {
+    const surface = this.surface;
+    if (!surface) return;
+    if (expanded && typeof surface.showPopover === "function") {
+      surface.popover = "manual";
+      surface.showPopover();
+    } else if (!expanded && surface.hasAttribute("popover")) {
+      surface.hidePopover();
+      surface.removeAttribute("popover");
+    }
+    this.expanded = expanded;
+  }
+
+  // An open popover cannot become fullscreen, so the expanded view ends
+  // first.
+  private toggleFullscreen(): void {
+    const surface = this.surface;
+    if (!surface) return;
+    if (this.fullscreen) {
+      void document.exitFullscreen();
+      return;
+    }
+    this.setExpanded(false);
+    surface.requestFullscreen().catch((error: unknown) => {
+      log.warn(`The card could not go fullscreen: ${errorMessage(error)}`);
+    });
+  }
+
+  private onViewAction(action: ViewAction): void {
+    if (action === "cameras") this.setRailCollapsed(!this.railCollapsed);
+    else if (action === "alerts") this.setAlertsCollapsed(!this.alertsCollapsed);
+    else if (action === "expand") this.setExpanded(!this.expanded);
+    else this.toggleFullscreen();
+  }
+
+  private viewActions(alerting: boolean) {
+    const buttons = viewButtons({
+      phone: this.phone,
+      timelineOpen: this.timelineOpen,
+      camerasHidden: this.railCollapsed,
+      alertsHidden: this.alertsCollapsed,
+      alerting,
+      expanded: this.expanded,
+      fullscreen: this.fullscreen,
+      fullscreenEnabled: document.fullscreenEnabled,
+    });
+    return html`<div slot="actions" class="view-actions">
+      ${buttons.map(
+        (button) => html`<button
+          class="view-action"
+          aria-label=${button.label}
+          title=${button.label}
+          @click=${(event: Event) => {
+            event.stopPropagation();
+            this.onViewAction(button.action);
+          }}
+        >
+          <ha-icon icon=${button.icon}></ha-icon>${button.dot ? html`<span class="tab-dot red"></span>` : nothing}
+        </button>`,
+      )}
+    </div>`;
+  }
+
   private renderTablet(
     mainView: TemplateResult,
     tiles: TemplateResult,
@@ -488,10 +602,9 @@ export class CameraHubCard extends LitElement {
     timeline: TemplateResult | typeof nothing,
     pause: TemplateResult,
     main: HubCamera | undefined,
-    alerting: boolean,
   ) {
     const collapsed = this.railCollapsed && !this.timelineOpen;
-    let side: TemplateResult;
+    let side: TemplateResult | typeof nothing = nothing;
     if (this.timelineOpen) {
       side = html`<div class="side">
         <div class="side-head">
@@ -502,30 +615,10 @@ export class CameraHubCard extends LitElement {
         </div>
         ${timeline}
       </div>`;
-    } else if (collapsed) {
-      side = html`<button class="rail-handle" aria-label="Show cameras" @click=${() => this.setRailCollapsed(false)}>
-        <ha-icon icon="mdi:chevron-left"></ha-icon>
-        <span>Cameras</span>
-        ${alerting ? html`<span class="tab-dot red"></span>` : nothing}
-      </button>`;
-    } else {
-      side = html`<div class="side">
-        <div class="side-head">
-          <span>Cameras</span>
-          <button class="pill-button" @click=${() => this.setRailCollapsed(true)}>
-            Hide<ha-icon icon="mdi:chevron-right"></ha-icon>
-          </button>
-        </div>
-        ${tiles}
-      </div>`;
+    } else if (!collapsed) {
+      side = html`<div class="side">${tiles}</div>`;
     }
-    const clips = this.alertsCollapsed
-      ? html`<button class="alerts-handle" aria-label="Show recent alerts" @click=${() => this.setAlertsCollapsed(false)}>
-          <span>Recent alerts</span>
-          ${alerting ? html`<span class="tab-dot red"></span>` : nothing}
-          <ha-icon icon="mdi:chevron-up"></ha-icon>
-        </button>`
-      : alerts;
+    const clips = this.alertsCollapsed ? nothing : alerts;
     return html`
       <div
         class="layout ${collapsed ? "collapsed" : ""} ${this.alertsCollapsed ? "alerts-collapsed" : ""}"
@@ -604,10 +697,60 @@ export class CameraHubCard extends LitElement {
            by trackHeaderHeight when the card is in a dashboard. */
         --ch-header: calc(var(--header-height, 56px) + var(--safe-area-inset-top, 0px));
         display: block;
+      }
+      .surface {
         container-type: inline-size;
         background: var(--ch-bg);
         border-radius: var(--ch-radius-main);
         padding: var(--ch-gap);
+        color: var(--ch-text);
+      }
+      /* Expanded or fullscreen: the card fills the screen and scrolls by
+         itself; no header covers it. */
+      .surface.whole-screen {
+        --ch-header: env(safe-area-inset-top, 0px);
+        box-sizing: border-box;
+        overflow: auto;
+        border-radius: 0;
+      }
+      .surface.expanded {
+        position: fixed;
+        /* Over Home Assistant's header and sidebar where the top layer is
+           missing. */
+        z-index: 100;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        margin: 0;
+        border: 0;
+      }
+      .view-actions {
+        display: flex;
+        gap: 6px;
+      }
+      .view-action {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.45);
+        color: var(--ch-text);
+        cursor: pointer;
+        touch-action: manipulation;
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
+        --mdc-icon-size: 20px;
+      }
+      .view-action .tab-dot {
+        position: absolute;
+        top: 4px;
+        right: 4px;
       }
       .layout {
         transition: translate 2s ease;
@@ -621,35 +764,11 @@ export class CameraHubCard extends LitElement {
       camera-hub-camera-grid {
         grid-area: main;
       }
-      camera-hub-clips-strip,
-      .alerts-handle {
+      camera-hub-clips-strip {
         grid-area: clips;
         min-width: 0;
       }
-      .strip-actions {
-        display: flex;
-        gap: 8px;
-      }
-      /* The folded recent alerts: a narrow full-width button. */
-      .alerts-handle {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        min-height: 40px;
-        border: 1px solid var(--ch-hairline);
-        border-radius: var(--ch-radius-tile);
-        background: var(--ch-surface);
-        color: var(--ch-text-secondary);
-        font: inherit;
-        font-size: 13px;
-        font-weight: 600;
-        cursor: pointer;
-        touch-action: manipulation;
-        --mdc-icon-size: 18px;
-      }
-      .side,
-      .rail-handle {
+      .side {
         grid-area: rail;
       }
       .side {
@@ -689,28 +808,6 @@ export class CameraHubCard extends LitElement {
         border-color: rgba(255, 176, 32, 0.5);
         color: var(--ch-amber);
       }
-      /* The folded camera grid: a narrow full-height button. */
-      .rail-handle {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 10px;
-        padding: 14px 0;
-        border: 1px solid var(--ch-hairline);
-        border-radius: var(--ch-radius-tile);
-        background: var(--ch-surface);
-        color: var(--ch-text-secondary);
-        font: inherit;
-        font-size: 13px;
-        font-weight: 600;
-        cursor: pointer;
-        touch-action: manipulation;
-        align-self: stretch;
-      }
-      .rail-handle span:not(.tab-dot) {
-        writing-mode: vertical-rl;
-        letter-spacing: 0.08em;
-      }
       .sheet-backdrop {
         position: fixed;
         inset: 0;
@@ -749,8 +846,8 @@ export class CameraHubCard extends LitElement {
       }
       /* Tablet and desktop: the tiles sit in a column next to the main view,
          and the alerts run under the main view. The video is limited in
-         height so the alerts stay on screen. Folding the tiles gives the
-         video the full width. */
+         height so the alerts stay on screen. Hidden tiles or alerts give the
+         video their room. */
       @container (min-width: 900px) {
         .layout {
           grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 420px);
@@ -761,18 +858,17 @@ export class CameraHubCard extends LitElement {
           --ch-main-max-height: calc(100dvh - var(--ch-header) - 200px);
         }
         .layout.collapsed {
-          grid-template-columns: minmax(0, 1fr) 48px;
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-areas: "main" "clips";
         }
         .layout.alerts-collapsed {
-          --ch-main-max-height: calc(100dvh - var(--ch-header) - 110px);
+          --ch-main-max-height: calc(100dvh - var(--ch-header) - 2 * var(--ch-gap));
         }
       }
       /* Phone: the video and the tabs stay under Home Assistant's header
          while the open tab scrolls. */
       .phone {
         --ch-rail-columns: 2;
-        /* The pinned grid leaves room for the tabs and the open tab. */
-        --ch-grid-max-height: 55dvh;
         /* The timeline fills the screen under the video and the tabs. */
         --ch-timeline-height: max(320px, calc(100dvh - var(--ch-header) - 400px));
       }

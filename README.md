@@ -38,9 +38,11 @@ notifications for Frigate's person alerts.
   camera) when nobody touches it.
 - Pauses of the notifications, per zone. On a tablet they open from the
   "Phone alerts" button next to the recent alerts.
-- On a tablet, "Hide" folds the camera grid into a narrow button at the edge,
-  and the recent alerts into a narrow bar under the video, so the video gets
-  more room. Each device remembers it.
+- Small buttons at the top right of the video: on a tablet, hide or show the
+  camera tiles and the recent alerts (each device remembers it); on every
+  device, "Expand" (the card covers Home Assistant's header and sidebar) and
+  "Fullscreen" (the card covers the whole screen; not on an iPhone). Escape
+  ends both.
 - A doorbell screen over every card when the doorbell rings or a person comes
   to the door.
 

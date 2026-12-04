@@ -23,7 +23,6 @@ export type ControlAction =
         | "talk-start"
         | "talk-stop"
         | "ptz"
-        | "fullscreen"
         | "rewind"
         | "live"
         | "pin"
@@ -49,7 +48,6 @@ export class PlayerControls extends LitElement {
     clockStart: { attribute: false },
     rate: { attribute: false },
     talk: { attribute: false },
-    fullscreen: { attribute: false },
     rewinding: { attribute: false },
     ptz: { attribute: false },
     ptzOpen: { attribute: false },
@@ -71,7 +69,6 @@ export class PlayerControls extends LitElement {
   declare clockStart: number | undefined;
   declare rate: number;
   declare talk: TalkState | undefined;
-  declare fullscreen: boolean;
   // The rewind timeline is open.
   declare rewinding: boolean;
   // The camera has pan and tilt, and whether its pad is open.
@@ -97,7 +94,6 @@ export class PlayerControls extends LitElement {
     this.position = 0;
     this.duration = 0;
     this.rate = 1;
-    this.fullscreen = false;
     this.rewinding = false;
     this.ptz = false;
     this.ptzOpen = false;
@@ -189,7 +185,6 @@ export class PlayerControls extends LitElement {
         )}
         ${this.pinButton()}
         ${this.button("mdi:history", this.rewinding ? "Close timeline" : "Rewind", { action: "rewind" }, this.rewinding ? "on" : "")}
-        ${this.button(this.fullscreen ? "mdi:fullscreen-exit" : "mdi:fullscreen", "Full screen", { action: "fullscreen" })}
       </div>
     `;
   }
@@ -247,8 +242,7 @@ export class PlayerControls extends LitElement {
               `timeline-toggle ${this.rewinding ? "on" : ""}`,
             )
           : nothing}
-        ${this.pinButton()}
-        ${this.button(this.fullscreen ? "mdi:fullscreen-exit" : "mdi:fullscreen", "Full screen", { action: "fullscreen" })}
+        ${this.mode === "playback" ? this.pinButton() : nothing}
         ${this.mode === "playback"
           ? html`<button
               class="control live"
