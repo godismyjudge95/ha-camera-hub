@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from homeassistant.components.lovelace.const import LOVELACE_DATA
@@ -14,7 +16,8 @@ from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
 from custom_components.camera_hub.cast import STORAGE_KEY
 
-CARD_URL = "/camera_hub_static/camera-hub-card.js?v=0.11.0"
+MANIFEST = Path(__file__).parents[1] / "custom_components/camera_hub/manifest.json"
+CARD_URL = f"/camera_hub_static/camera-hub-card.js?v={json.loads(MANIFEST.read_text())['version']}"
 START = {
     "type": "camera_hub/cast/start",
     "entity_id": "media_player.den_tv",
