@@ -67,7 +67,7 @@ async def test_cast_shows_the_view_and_the_tv_follows_the_list(
     tv = await hass_ws_client(hass)
     phone = await hass_ws_client(hass)
     assert (await _send(tv, {"type": "camera_hub/cast/subscribe"}))["success"]
-    assert (await tv.receive_json())["event"] == {"cameras": [], "player": None}
+    assert (await tv.receive_json())["event"] == {"cameras": [], "live": None, "player": None}
 
     assert (await _send(phone, START))["success"]
 
@@ -78,8 +78,61 @@ async def test_cast_shows_the_view_and_the_tv_follows_the_list(
     }
     assert (await tv.receive_json())["event"] == {
         "cameras": ["camera.porch", "camera.nursery"],
+        "live": "camera.porch",
         "player": "media_player.den_tv",
     }
+
+
+async def test_update_changes_the_list_without_a_new_cast(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, den_tv: None, hub: MockConfigEntry
+) -> None:
+    shows = async_mock_service(hass, "cast", "show_lovelace_view")
+    tv = await hass_ws_client(hass)
+    phone = await hass_ws_client(hass)
+    await _send(tv, {"type": "camera_hub/cast/subscribe"})
+    await tv.receive_json()
+
+    update = {
+        "type": "camera_hub/cast/update",
+        "entity_id": "media_player.den_tv",
+        "cameras": ["camera.porch", "camera.nursery"],
+        "live": "camera.nursery",
+    }
+    assert (await _send(phone, update))["success"]
+
+    assert not shows
+    assert (await tv.receive_json())["event"]["live"] == "camera.nursery"
+
+
+async def test_the_live_camera_must_be_in_the_list(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, den_tv: None, hub: MockConfigEntry
+) -> None:
+    shows = async_mock_service(hass, "cast", "show_lovelace_view")
+    client = await hass_ws_client(hass)
+
+    response = await _send(client, {**START, "live": "camera.garage"})
+
+    assert response["error"]["message"] == "The live camera camera.garage is not in the list"
+    assert not shows
+
+
+async def test_only_an_administrator_can_change_the_list(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    hass_read_only_access_token: str,
+    den_tv: None,
+    hub: MockConfigEntry,
+) -> None:
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    update = {
+        "type": "camera_hub/cast/update",
+        "entity_id": "media_player.den_tv",
+        "cameras": ["camera.porch"],
+    }
+
+    response = await _send(client, update)
+
+    assert response["error"]["code"] == "unauthorized"
 
 
 async def test_the_list_survives_a_restart(
@@ -101,7 +154,12 @@ async def test_the_list_survives_a_restart(
 
     await _send(client, {"type": "camera_hub/cast/subscribe"})
 
-    assert (await client.receive_json())["event"]["cameras"] == ["camera.porch"]
+    # A list saved before 0.13 has no live camera: the first one is live.
+    assert (await client.receive_json())["event"] == {
+        "cameras": ["camera.porch"],
+        "live": "camera.porch",
+        "player": "media_player.den_tv",
+    }
 
 
 async def test_only_an_administrator_can_cast(

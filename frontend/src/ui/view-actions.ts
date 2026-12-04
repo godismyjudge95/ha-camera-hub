@@ -17,6 +17,8 @@ export interface ViewState {
   fullscreenEnabled: boolean;
   // Home Assistant has a Cast device to show cameras on a TV.
   castEnabled: boolean;
+  // A Cast device shows a Home Assistant dashboard now.
+  casting: boolean;
 }
 
 export interface ViewButton {
@@ -29,7 +31,13 @@ export interface ViewButton {
 
 export function viewButtons(state: ViewState): ViewButton[] {
   const buttons: ViewButton[] = [];
-  if (state.castEnabled) buttons.push({ action: "cast", icon: "mdi:cast", label: "Cast", dot: false });
+  if (state.castEnabled) {
+    buttons.push(
+      state.casting
+        ? { action: "cast", icon: "mdi:cast-connected", label: "Casting", dot: false }
+        : { action: "cast", icon: "mdi:cast", label: "Cast", dot: false },
+    );
+  }
   // On a phone the cameras and the alerts are tabs.
   if (!state.phone) {
     if (!state.timelineOpen) {

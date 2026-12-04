@@ -1,46 +1,69 @@
-import { LitElement, css, html } from "lit";
+import { LitElement, css, html, nothing } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 
-import { type CastList, subscribeCastList } from "../api/cast";
+import { type CastList, liveCamera, subscribeCastList } from "../api/cast";
+import { isCameraOffline, snapshotUrl } from "../api/snapshot";
 import { errorMessage } from "../errors";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { logger } from "../log";
 import { tokens } from "../styles";
-import "./camera-grid";
+import { cellStream } from "./grid-layout";
+import { type Box, tvLayout } from "./tv-layout";
+import "./tv-live";
 
 const log = logger("cast");
 
 // The card on a TV (Home Assistant Cast): only the cameras that a phone or
-// tablet cast, one over the whole screen or a grid of them. The TV has no
-// input, so there are no controls. The list follows changes without a new
-// cast.
+// tablet cast. A Chromecast plays only one video at a time, so one camera
+// plays live and the others show as stills (see tv-layout.ts). The TV has
+// no input, so there are no controls. The list follows changes without a
+// new cast.
 //
-// A Chromecast showed a black picture for video under clipped or
-// transformed boxes, so the cells are plain (see GridCell.plain).
+// While the doorbell rings, its camera is the one live video, over the
+// whole screen.
 export class CastScreen extends LitElement {
   static override properties = {
     hass: { attribute: false },
     cameras: { attribute: false },
     snapshotRefresh: { attribute: false },
-    suspended: { attribute: false },
+    doorbell: { attribute: false },
     list: { state: true },
+    size: { state: true },
   };
 
   declare hass: HomeAssistant;
   // All the cameras of the integration.
   declare cameras: HubCamera[];
   declare snapshotRefresh: number;
-  declare suspended: boolean;
+  // The doorbell camera while the doorbell rings.
+  declare doorbell: HubCamera | undefined;
   declare list: CastList | undefined;
+  // The size of the screen (CSS pixels).
+  declare size: [number, number];
 
   private unsubscribe?: Promise<() => Promise<void>>;
+  private readonly onWindowResize = () => (this.size = [window.innerWidth, window.innerHeight]);
+
+  constructor() {
+    super();
+    this.size = [window.innerWidth, window.innerHeight];
+  }
 
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener("resize", this.onWindowResize);
     this.subscribe();
   }
 
   override updated(): void {
     this.subscribe();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener("resize", this.onWindowResize);
+    void this.unsubscribe?.then((stop) => stop()).catch(() => undefined);
+    this.unsubscribe = undefined;
   }
 
   private subscribe(): void {
@@ -52,34 +75,92 @@ export class CastScreen extends LitElement {
     });
   }
 
-  override disconnectedCallback(): void {
-    super.disconnectedCallback();
-    void this.unsubscribe?.then((stop) => stop()).catch(() => undefined);
-    this.unsubscribe = undefined;
+  private camera(entityId: string | null): HubCamera | undefined {
+    return this.cameras.find((camera) => camera.entity_id === entityId);
   }
 
   override render() {
-    if (!this.list) return html``;
-    const cameras = this.list.cameras
-      .map((id) => this.cameras.find((camera) => camera.entity_id === id))
+    const [width, height] = this.size;
+    if (!this.list) return nothing;
+    if (this.doorbell) {
+      const { live } = tvLayout(0, width, height);
+      return this.live(this.doorbell, live, `${this.doorbell.name} · The doorbell rang`);
+    }
+    const live = this.camera(liveCamera(this.list));
+    if (!live) return html`<div class="notice">No cameras are cast to this TV.</div>`;
+    const stills = this.list.cameras
+      .filter((id) => id !== live.entity_id)
+      .map((id) => this.camera(id))
       .filter((camera): camera is HubCamera => camera !== undefined);
-    if (cameras.length === 0) return html`<div class="notice">No cameras are cast to this TV.</div>`;
-    return html`<camera-hub-camera-grid
-      .hass=${this.hass}
-      .cameras=${cameras}
-      .snapshotRefresh=${this.snapshotRefresh}
-      .suspended=${this.suspended}
-      .plain=${true}
-    ></camera-hub-camera-grid>`;
+    const layout = tvLayout(stills.length, width, height);
+    return html`
+      ${this.live(live, layout.live, live.name)}
+      ${stills.map((camera, index) => this.still(camera, layout.stills[index]))}
+    `;
+  }
+
+  private live(camera: HubCamera, box: Box, label: string) {
+    // A new camera gets a new element, and so a new video.
+    return keyed(
+      camera.entity_id,
+      html`<camera-hub-tv-live
+        style=${position(box)}
+        .hass=${this.hass}
+        .camera=${camera}
+        .stream=${cellStream(camera, box.width)}
+        .label=${label}
+        .snapshotRefresh=${this.snapshotRefresh}
+      ></camera-hub-tv-live>`,
+    );
+  }
+
+  private still(camera: HubCamera, box: Box) {
+    return html`<div class="still" style=${position(box)}>
+      ${isCameraOffline(this.hass, camera.entity_id)
+        ? html`<span class="offline">Offline</span>`
+        : html`<img src=${snapshotUrl(this.hass, camera.entity_id, this.snapshotRefresh) ?? ""} alt="" />`}
+      <span class="label">${camera.name}</span>
+    </div>`;
   }
 
   static override styles = [
     tokens,
     css`
+      /* The whole screen, whatever the page around the card does: no
+         padding or scrolling moves the boxes. */
       :host {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        background: #000;
+      }
+      .still {
+        position: absolute;
+        box-sizing: border-box;
+        border: 2px solid #000;
+      }
+      .still img {
         display: block;
-        /* Not dvh: the receiver is Chrome 90. */
-        --ch-main-max-height: 100vh;
+        width: 100%;
+        height: 100%;
+      }
+      .label,
+      .offline {
+        position: absolute;
+        left: 8px;
+        padding: 2px 8px;
+        background: rgba(0, 0, 0, 0.6);
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .label {
+        top: 8px;
+      }
+      .offline {
+        bottom: 8px;
+        color: var(--ch-text-secondary);
       }
       .notice {
         padding: 24px;
@@ -88,6 +169,10 @@ export class CastScreen extends LitElement {
       }
     `,
   ];
+}
+
+function position(box: Box): string {
+  return `left: ${box.x}px; top: ${box.y}px; width: ${box.width}px; height: ${box.height}px`;
 }
 
 customElements.define("camera-hub-cast-screen", CastScreen);

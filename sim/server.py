@@ -110,7 +110,7 @@ class Sim:
         self.clients: set[HaClient] = set()
         self.live_streams: set[web.WebSocketResponse] = set()
         # The cameras cast to a TV (camera_hub/cast/*).
-        self.cast: dict[str, Any] = {"cameras": [], "player": None}
+        self.cast: dict[str, Any] = {"cameras": [], "live": None, "player": None}
 
     async def start(self) -> None:
         self.session = aiohttp.ClientSession(
@@ -280,14 +280,24 @@ class HaClient:
             # The list follows the result, as in Home Assistant.
             asyncio.get_running_loop().call_later(0.05, self.push_cast)
             return None
-        if kind == "camera_hub/cast/start":
-            LOG.info("cast %s to %s", message["cameras"], message["entity_id"])
-            sim.cast = {"cameras": message["cameras"], "player": message["entity_id"]}
+        if kind in ("camera_hub/cast/start", "camera_hub/cast/update"):
+            LOG.info("%s %s to %s", kind, message["cameras"], message["entity_id"])
+            cameras = message["cameras"]
+            live = message.get("live")
+            sim.cast = {
+                "cameras": cameras,
+                "live": live if live in cameras else cameras[0],
+                "player": message["entity_id"],
+            }
             for client in sim.clients:
                 client.push_cast()
+            if kind == "camera_hub/cast/start":
+                # A Cast device that runs Home Assistant Cast reports its app id.
+                sim.set_state(message["entity_id"], "playing", {"app_id": "A078F6B0"})
             return None
         if kind == "camera_hub/cast/stop":
             LOG.info("cast stopped on %s", message["entity_id"])
+            sim.set_state(message["entity_id"], "off", {})
             return None
         if kind == "unsubscribe_events":
             self.cast_subs.discard(message.get("subscription"))

@@ -1,17 +1,21 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 
-import { dashboardView, startCast, stopCast } from "../api/cast";
+import { type CastChoice, dashboardView, liveCamera, startCast, stopCast, updateCast } from "../api/cast";
 import { errorMessage } from "../errors";
 import type { CastTarget, HomeAssistant, HubCamera } from "../ha-types";
 import { tokens } from "../styles";
 
-// Picks the cameras to show on a TV and casts this dashboard view to it.
-// The TV then shows only those cameras (see cast-screen.ts).
+// Picks the cameras to show on a TV, and the one of them that plays live,
+// and casts this dashboard view to it. The TV then shows only those cameras
+// (see cast-screen.ts). A TV that casts already gets the new choice without
+// a new cast.
 export class CastDialog extends LitElement {
   static override properties = {
     hass: { attribute: false },
     cameras: { attribute: false },
     targets: { attribute: false },
+    casting: { attribute: false },
     chosen: { attribute: false },
     player: { state: true },
     busy: { state: true },
@@ -21,8 +25,11 @@ export class CastDialog extends LitElement {
   declare hass: HomeAssistant;
   declare cameras: HubCamera[];
   declare targets: CastTarget[];
-  // The ticked cameras (entity ids), in the order the TV shows them.
-  declare chosen: string[];
+  // The Cast devices that show a Home Assistant dashboard now.
+  declare casting: string[];
+  // The ticked cameras (entity ids), in the order the TV shows them, and
+  // the live one.
+  declare chosen: CastChoice;
   // The Cast device (entity id).
   declare player: string | undefined;
   declare busy: boolean;
@@ -32,23 +39,31 @@ export class CastDialog extends LitElement {
     super();
     this.cameras = [];
     this.targets = [];
-    this.chosen = [];
+    this.casting = [];
+    this.chosen = { cameras: [], live: null };
     this.busy = false;
   }
 
+  // First the Cast device that casts now, so it can be stopped or changed.
   override willUpdate(): void {
-    if (!this.targets.some((target) => target.entity_id === this.player)) this.player = this.targets[0]?.entity_id;
+    if (!this.targets.some((target) => target.entity_id === this.player)) {
+      this.player = this.casting[0] ?? this.targets[0]?.entity_id;
+    }
   }
 
   private close(): void {
     this.dispatchEvent(new CustomEvent("cast-close", { bubbles: true, composed: true }));
   }
 
-  // The card keeps the ticked cameras: it sets `chosen` again each time it
-  // renders, so a change kept only here would be lost.
-  private toggle(entityId: string, on: boolean): void {
-    const chosen = on ? [...this.chosen, entityId] : this.chosen.filter((id) => id !== entityId);
+  // The card keeps the choice: it sets `chosen` again each time it renders,
+  // so a change kept only here would be lost.
+  private choose(chosen: CastChoice): void {
     this.dispatchEvent(new CustomEvent("cast-choose", { detail: chosen, bubbles: true, composed: true }));
+  }
+
+  private toggle(entityId: string, on: boolean): void {
+    const { cameras, live } = this.chosen;
+    this.choose({ cameras: on ? [...cameras, entityId] : cameras.filter((id) => id !== entityId), live });
   }
 
   private playerName(): string {
@@ -56,16 +71,25 @@ export class CastDialog extends LitElement {
   }
 
   // The TV shows them in this order: as in the pinned grid, then as ticked.
-  private castList(): string[] {
-    return this.chosen.filter((id) => this.cameras.some((camera) => camera.entity_id === id));
+  private castChoice(): CastChoice {
+    const cameras = this.chosen.cameras.filter((id) => this.cameras.some((camera) => camera.entity_id === id));
+    return { cameras, live: liveCamera({ cameras, live: this.chosen.live }) };
+  }
+
+  private playerCasting(): boolean {
+    return this.player !== undefined && this.casting.includes(this.player);
   }
 
   private cast(): void {
-    const cameras = this.castList();
+    const choice = this.castChoice();
     const view = dashboardView(location.pathname);
-    if (!this.player || !view) return;
-    const count = cameras.length === 1 ? "1 camera" : `${cameras.length} cameras`;
-    void this.run(startCast(this.hass, this.player, cameras, view), "Casting…", `${this.playerName()} shows ${count}.`);
+    if (!this.player) return;
+    let action;
+    if (this.playerCasting()) action = updateCast(this.hass, this.player, choice);
+    else if (view) action = startCast(this.hass, this.player, choice, view);
+    else return;
+    const count = choice.cameras.length === 1 ? "1 camera" : `${choice.cameras.length} cameras`;
+    void this.run(action, "Casting…", `${this.playerName()} shows ${count}.`);
   }
 
   private stop(): void {
@@ -89,6 +113,10 @@ export class CastDialog extends LitElement {
   override render() {
     const view = dashboardView(location.pathname);
     const player = this.player;
+    const playerCasting = this.playerCasting();
+    // The boxes show the card's choice, also after a click that the card
+    // has not taken yet (live()).
+    const liveId = this.castChoice().live;
     return html`<div class="backdrop" @click=${() => this.close()}>
       <div class="sheet" role="dialog" aria-label="Cast" @click=${(event: Event) => event.stopPropagation()}>
         <div class="head">
@@ -108,33 +136,48 @@ export class CastDialog extends LitElement {
               </select>
             </label>`
           : html`<div class="field">Cast device: ${this.playerName()}</div>`}
+        ${playerCasting ? html`<div class="message">${this.playerName()} is casting now.</div>` : nothing}
         <div class="cameras" role="group" aria-label="Cameras">
-          ${this.cameras.map(
-            (camera) => html`<label class="camera">
-              <input
-                type="checkbox"
-                .checked=${this.chosen.includes(camera.entity_id)}
-                @change=${(event: Event) => this.toggle(camera.entity_id, (event.target as HTMLInputElement).checked)}
-              />${camera.name}
-            </label>`,
-          )}
+          ${this.cameras.map((camera) => {
+            const ticked = this.chosen.cameras.includes(camera.entity_id);
+            return html`<div class="camera">
+              <label class="tick">
+                <input
+                  type="checkbox"
+                  .checked=${live(ticked)}
+                  @change=${(event: Event) => this.toggle(camera.entity_id, (event.target as HTMLInputElement).checked)}
+                />${camera.name}
+              </label>
+              ${ticked
+                ? html`<label class="live">
+                    <input
+                      type="radio"
+                      name="live"
+                      aria-label="Live: ${camera.name}"
+                      .checked=${live(camera.entity_id === liveId)}
+                      @change=${() => this.choose({ ...this.chosen, live: camera.entity_id })}
+                    />Live
+                  </label>`
+                : nothing}
+            </div>`;
+          })}
         </div>
         ${this.message ? html`<div class="message" role="status">${this.message}</div>` : nothing}
         ${view ? nothing : html`<div class="message">Open this card on a dashboard to cast it.</div>`}
         <div class="buttons">
           <button
             class="button"
-            ?disabled=${this.busy || !player}
+            ?disabled=${this.busy || !playerCasting}
             @click=${() => this.stop()}
           >
             Stop casting
           </button>
           <button
             class="button primary"
-            ?disabled=${this.busy || !player || !view || this.castList().length === 0}
+            ?disabled=${this.busy || !player || (!view && !playerCasting) || this.castChoice().cameras.length === 0}
             @click=${() => this.cast()}
           >
-            Cast
+            ${playerCasting ? "Update TV" : "Cast"}
           </button>
         </div>
       </div>
@@ -211,11 +254,26 @@ export class CastDialog extends LitElement {
       .camera {
         display: flex;
         align-items: center;
+        justify-content: space-between;
+        min-height: 44px;
+      }
+      .tick,
+      .live {
+        display: flex;
+        align-items: center;
         gap: 12px;
         min-height: 44px;
         cursor: pointer;
       }
-      input[type="checkbox"] {
+      .tick {
+        flex: 1;
+      }
+      .live {
+        gap: 8px;
+        color: var(--ch-text-secondary);
+      }
+      input[type="checkbox"],
+      input[type="radio"] {
         width: 20px;
         height: 20px;
         margin: 0;

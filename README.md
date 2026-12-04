@@ -45,11 +45,14 @@ notifications for Frigate's person alerts.
   "Fullscreen" (the card covers the whole screen; not on an iPhone). Escape
   ends both.
 - "Cast" (with a Google Cast device in Home Assistant's Cast integration):
-  choose the TV and tick the cameras, then "Cast" shows this dashboard view
-  on the TV with only those cameras, one over the whole screen or a grid.
-  The TV follows a new choice without a new cast; "Stop casting" closes it.
-  Home Assistant keeps one camera list for the TV. Only an administrator can
-  cast. The doorbell screen also shows on the TV.
+  choose the TV, tick the cameras and mark one "Live", then "Cast" shows
+  this dashboard view on the TV with only those cameras. A Chromecast plays
+  one video at a time, so the live camera plays large and the others show
+  as stills (refreshed every 10 seconds); one camera alone fills the TV.
+  While the TV casts, the button is "Update TV": the TV follows the new
+  choice without a new cast. "Stop casting" closes it. Home Assistant keeps
+  one camera list for the TV. Only an administrator can cast. When the
+  doorbell rings, the TV shows the doorbell camera live.
 - A doorbell screen over every card when the doorbell rings or a person comes
   to the door.
 

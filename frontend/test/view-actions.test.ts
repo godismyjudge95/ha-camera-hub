@@ -12,6 +12,7 @@ const tablet: ViewState = {
   fullscreen: false,
   fullscreenEnabled: true,
   castEnabled: false,
+  casting: false,
 };
 
 const labels = (state: ViewState) => viewButtons(state).map((button) => button.label);
@@ -49,4 +50,9 @@ test("a hidden part shows the red dot while an alert goes on", () => {
 test("with a Cast device every layout can cast", () => {
   expect(labels({ ...tablet, castEnabled: true })[0]).toBe("Cast");
   expect(labels({ ...tablet, phone: true, castEnabled: true })).toEqual(["Cast", "Expand", "Fullscreen"]);
+});
+
+test("while a TV shows a dashboard, the Cast button says so", () => {
+  const cast = viewButtons({ ...tablet, castEnabled: true, casting: true })[0];
+  expect(cast).toMatchObject({ action: "cast", icon: "mdi:cast-connected", label: "Casting" });
 });

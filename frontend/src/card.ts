@@ -1,6 +1,6 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 
-import { isCastReceiver } from "./api/cast";
+import { type CastChoice, castingPlayers, getCastList, isCastReceiver } from "./api/cast";
 import { getHubConfig } from "./api/ha";
 import {
   ALERTS_COLLAPSED_KEY,
@@ -100,7 +100,7 @@ export class CameraHubCard extends LitElement {
     expanded: { state: true },
     fullscreen: { state: true },
     pausesOpen: { state: true },
-    castCameras: { state: true },
+    castChoice: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -123,8 +123,9 @@ export class CameraHubCard extends LitElement {
   declare fullscreen: boolean;
   // Tablet: the panel to pause phone notifications is open.
   declare pausesOpen: boolean;
-  // The Cast dialog is open, with these cameras ticked first.
-  declare castCameras: string[] | undefined;
+  // The Cast dialog is open, with these cameras chosen. The card keeps the
+  // choice: Lit sets the dialog's properties again on every render.
+  declare castChoice: CastChoice | undefined;
   // The camera in the main view.
   declare selected: string | undefined;
   // Changes every SNAPSHOT_REFRESH_MS while the page is visible, so the
@@ -183,8 +184,8 @@ export class CameraHubCard extends LitElement {
     this.addEventListener("grid-select", () => (this.gridOpen = true));
     this.addEventListener("clip-open", (event) => this.onClipOpen((event as CustomEvent<Review>).detail));
     this.addEventListener("clip-close", () => (this.openClip = undefined));
-    this.addEventListener("cast-close", () => (this.castCameras = undefined));
-    this.addEventListener("cast-choose", (event) => (this.castCameras = (event as CustomEvent<string[]>).detail));
+    this.addEventListener("cast-close", () => (this.castChoice = undefined));
+    this.addEventListener("cast-choose", (event) => (this.castChoice = (event as CustomEvent<CastChoice>).detail));
     this.addEventListener("clip-prepare", (event) => this.prepareClip((event as CustomEvent<Review>).detail));
     this.addEventListener("timeline-prepare", (event) => {
       this.mainView()?.prefetchRecording((event as CustomEvent<number>).detail);
@@ -224,7 +225,7 @@ export class CameraHubCard extends LitElement {
   // Escape leaves the expanded view, unless a dialog of the card is open
   // (it closes that first). The browser ends fullscreen by itself.
   private readonly onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && this.expanded && !this.openClip && !this.pausesOpen && !this.castCameras) {
+    if (event.key === "Escape" && this.expanded && !this.openClip && !this.pausesOpen && !this.castChoice) {
       this.setExpanded(false);
     }
   };
@@ -435,23 +436,15 @@ export class CameraHubCard extends LitElement {
       doorbell?.camera && doorbell.active_entity
         ? this.hass.states[doorbell.active_entity]?.state === "on"
         : false;
-    const doorbellOverlay =
-      ringing && doorbell?.camera && doorbell.active_entity
-        ? html`<camera-hub-doorbell-overlay
-            .hass=${this.hass}
-            .camera=${doorbell.camera}
-            .activeEntity=${doorbell.active_entity}
-            .snapshotRefresh=${this.snapshotRefresh}
-          ></camera-hub-doorbell-overlay>`
-        : nothing;
+    // The TV has no input and plays one video at a time: its cast screen
+    // shows the doorbell camera itself, without the takeover's controls.
     if (this.receiver) {
       return html`<camera-hub-cast-screen
-          .hass=${this.hass}
-          .cameras=${cameras}
-          .snapshotRefresh=${this.snapshotRefresh}
-          .suspended=${ringing}
-        ></camera-hub-cast-screen>
-        ${doorbellOverlay}`;
+        .hass=${this.hass}
+        .cameras=${cameras}
+        .snapshotRefresh=${this.snapshotRefresh}
+        .doorbell=${ringing ? (doorbell?.camera ?? undefined) : undefined}
+      ></camera-hub-cast-screen>`;
     }
     const main = cameras.find((camera) => camera.entity_id === this.selected);
     const pinned = this.pinnedCameras();
@@ -523,15 +516,23 @@ export class CameraHubCard extends LitElement {
             .cameraName=${this.cameraByFrigateName(this.openClip.camera)?.name ?? this.openClip.camera}
           ></camera-hub-clip-modal>`
         : nothing}
-      ${this.castCameras
+      ${this.castChoice
         ? html`<camera-hub-cast-dialog
             .hass=${this.hass}
             .cameras=${cameras}
             .targets=${this.load.config.cast_targets}
-            .chosen=${this.castCameras}
+            .casting=${this.castingPlayers()}
+            .chosen=${this.castChoice}
           ></camera-hub-cast-dialog>`
         : nothing}
-      ${doorbellOverlay}
+      ${ringing && doorbell?.camera && doorbell.active_entity
+        ? html`<camera-hub-doorbell-overlay
+            .hass=${this.hass}
+            .camera=${doorbell.camera}
+            .activeEntity=${doorbell.active_entity}
+            .snapshotRefresh=${this.snapshotRefresh}
+          ></camera-hub-doorbell-overlay>`
+        : nothing}
     `;
   }
 
@@ -607,15 +608,30 @@ export class CameraHubCard extends LitElement {
     });
   }
 
-  // The cameras on screen are ticked first: the pinned ones, or the one in
-  // the main view.
-  private openCast(): void {
+  private castingPlayers(): string[] {
+    return this.load.state === "ready" ? castingPlayers(this.hass.states, this.load.config.cast_targets) : [];
+  }
+
+  // A TV that casts keeps its cameras, so only the live one can change.
+  // Otherwise the cameras on screen are ticked first: the pinned ones, or
+  // the one in the main view. The first is live.
+  private async openCast(): Promise<void> {
     const pinned = this.pinnedCameras().map((camera) => camera.entity_id);
-    this.castCameras = pinned.length > 0 ? pinned : this.selected ? [this.selected] : [];
+    this.castChoice = { cameras: pinned.length > 0 ? pinned : this.selected ? [this.selected] : [], live: null };
+    const casting = this.castingPlayers();
+    if (casting.length === 0) return;
+    try {
+      const list = await getCastList(this.hass);
+      if (this.castChoice && list.player && casting.includes(list.player) && list.cameras.length > 0) {
+        this.castChoice = { cameras: list.cameras, live: list.live };
+      }
+    } catch (error) {
+      log.warn(`The card could not read the cast cameras: ${errorMessage(error)}`);
+    }
   }
 
   private onViewAction(action: ViewAction): void {
-    if (action === "cast") this.openCast();
+    if (action === "cast") void this.openCast();
     else if (action === "cameras") this.setRailCollapsed(!this.railCollapsed);
     else if (action === "alerts") this.setAlertsCollapsed(!this.alertsCollapsed);
     else if (action === "expand") this.setExpanded(!this.expanded);
@@ -633,6 +649,7 @@ export class CameraHubCard extends LitElement {
       fullscreen: this.fullscreen,
       fullscreenEnabled: document.fullscreenEnabled,
       castEnabled: this.load.state === "ready" && this.load.config.cast_targets.length > 0,
+      casting: this.castingPlayers().length > 0,
     });
     return html`<div slot="actions" class="view-actions">
       ${buttons.map(
@@ -770,8 +787,9 @@ export class CameraHubCard extends LitElement {
         border-radius: 0;
       }
       /* On a TV (Home Assistant Cast) the cameras fill the screen. Nothing
-         around the video clips it (see GridCell.plain). */
+         around the video clips, contains or moves it (see tv-live.ts). */
       .surface.receiver {
+        container-type: normal;
         padding: 0;
         border-radius: 0;
         background: #000;
