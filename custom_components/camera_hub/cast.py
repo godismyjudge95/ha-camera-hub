@@ -64,10 +64,16 @@ CAST_DATA: HassKey[CastList] = HassKey(f"{DOMAIN}_cast")
 
 
 def cast_targets(hass: HomeAssistant) -> list[dict[str, str]]:
-    """The media players of the Cast integration, for the card's Cast menu."""
+    """The Cast devices with a screen, for the card's Cast menu.
+
+    The Cast integration gives audio devices and speaker groups the device
+    class "speaker"; they cannot show a dashboard.
+    """
     targets = []
     for entry in er.async_get(hass).entities.values():
         if entry.domain != "media_player" or entry.platform != "cast" or entry.disabled:
+            continue
+        if (entry.device_class or entry.original_device_class) == "speaker":
             continue
         state = hass.states.get(entry.entity_id)
         name = state.name if state else entry.name or entry.original_name or entry.entity_id

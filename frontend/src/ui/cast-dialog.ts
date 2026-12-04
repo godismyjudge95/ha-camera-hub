@@ -21,8 +21,7 @@ export class CastDialog extends LitElement {
   declare hass: HomeAssistant;
   declare cameras: HubCamera[];
   declare targets: CastTarget[];
-  // The ticked cameras (entity ids), in the order the TV shows them. The
-  // card sets the first choice.
+  // The ticked cameras (entity ids), in the order the TV shows them.
   declare chosen: string[];
   // The Cast device (entity id).
   declare player: string | undefined;
@@ -45,8 +44,11 @@ export class CastDialog extends LitElement {
     this.dispatchEvent(new CustomEvent("cast-close", { bubbles: true, composed: true }));
   }
 
+  // The card keeps the ticked cameras: it sets `chosen` again each time it
+  // renders, so a change kept only here would be lost.
   private toggle(entityId: string, on: boolean): void {
-    this.chosen = on ? [...this.chosen, entityId] : this.chosen.filter((id) => id !== entityId);
+    const chosen = on ? [...this.chosen, entityId] : this.chosen.filter((id) => id !== entityId);
+    this.dispatchEvent(new CustomEvent("cast-choose", { detail: chosen, bubbles: true, composed: true }));
   }
 
   private playerName(): string {

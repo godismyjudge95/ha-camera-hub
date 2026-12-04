@@ -29,9 +29,16 @@ START = {
 
 @pytest.fixture
 def den_tv(hass: HomeAssistant) -> None:
-    """A Chromecast of the Cast integration, and a media player of another one."""
+    """A Chromecast, a Cast speaker, and a media player of another integration."""
     registry = er.async_get(hass)
     registry.async_get_or_create("media_player", "cast", "den", suggested_object_id="den_tv")
+    registry.async_get_or_create(
+        "media_player",
+        "cast",
+        "speaker",
+        suggested_object_id="kitchen_speaker",
+        original_device_class="speaker",
+    )
     registry.async_get_or_create("media_player", "sonos", "kitchen", suggested_object_id="kitchen")
     hass.states.async_set("media_player.den_tv", "off", {"friendly_name": "Den TV"})
 
@@ -41,7 +48,7 @@ async def _send(client: Any, message: dict[str, Any]) -> dict[str, Any]:
     return await client.receive_json()
 
 
-async def test_config_lists_only_cast_devices(
+async def test_config_lists_only_cast_devices_with_a_screen(
     hass: HomeAssistant, hass_ws_client: WebSocketGenerator, den_tv: None, hub: MockConfigEntry
 ) -> None:
     client = await hass_ws_client(hass)

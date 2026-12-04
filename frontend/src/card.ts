@@ -184,6 +184,7 @@ export class CameraHubCard extends LitElement {
     this.addEventListener("clip-open", (event) => this.onClipOpen((event as CustomEvent<Review>).detail));
     this.addEventListener("clip-close", () => (this.openClip = undefined));
     this.addEventListener("cast-close", () => (this.castCameras = undefined));
+    this.addEventListener("cast-choose", (event) => (this.castCameras = (event as CustomEvent<string[]>).detail));
     this.addEventListener("clip-prepare", (event) => this.prepareClip((event as CustomEvent<Review>).detail));
     this.addEventListener("timeline-prepare", (event) => {
       this.mainView()?.prefetchRecording((event as CustomEvent<number>).detail);
