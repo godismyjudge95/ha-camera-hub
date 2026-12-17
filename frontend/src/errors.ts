@@ -18,3 +18,16 @@ export function errorMessage(error: unknown): string {
   }
   return typeof error === "string" ? error : "Something went wrong";
 }
+
+const RETRYABLE_CONNECTION = new Set([1, 3]);
+const RETRYABLE_CODES = new Set(["unknown_command", "not_configured"]);
+
+// These fail while Home Assistant is still starting after a reboot, then
+// succeed: the websocket is down, or Camera Hub has not registered yet.
+export function isRetryableSetupError(error: unknown): boolean {
+  if (typeof error === "number") return RETRYABLE_CONNECTION.has(error);
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return RETRYABLE_CODES.has((error as { code: unknown }).code as string);
+  }
+  return false;
+}

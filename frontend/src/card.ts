@@ -1,7 +1,7 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 
 import { type CastChoice, castingPlayers, getCastList, isCastReceiver } from "./api/cast";
-import { getHubConfig } from "./api/ha";
+import { waitForHubConfig } from "./api/ha";
 import {
   ALERTS_COLLAPSED_KEY,
   PINNED_KEY,
@@ -149,6 +149,7 @@ export class CameraHubCard extends LitElement {
   // only.
   private readonly receiver = isCastReceiver();
   private loadStarted = false;
+  private loadGeneration = 0;
   private readonly idle = new IdleTimer(() => this.showHome());
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private shiftTimer?: ReturnType<typeof setInterval>;
@@ -275,6 +276,7 @@ export class CameraHubCard extends LitElement {
     this.idle.stop();
     this.reviewStore.stop();
     this.loadStarted = false;
+    this.loadGeneration++;
   }
 
   private refreshSnapshots(): void {
@@ -292,8 +294,12 @@ export class CameraHubCard extends LitElement {
   }
 
   private async loadConfig(): Promise<void> {
+    const generation = this.loadGeneration;
     try {
-      const config = await getHubConfig(this.hass);
+      const config = await waitForHubConfig(this.hass, {
+        isCurrent: () => this.loadGeneration === generation,
+      });
+      if (this.loadGeneration !== generation) return;
       if (config.version !== __CARD_VERSION__ && reloadForNewVersion(config.version)) return;
       this.load = { state: "ready", config };
       presignStreams(
@@ -316,6 +322,7 @@ export class CameraHubCard extends LitElement {
       this.showHome();
       this.idle.setTimeout(config.return_after_seconds);
     } catch (error) {
+      if (this.loadGeneration !== generation) return;
       const message = errorMessage(error);
       log.error(`The card could not load its setup: ${message}`);
       this.load = { state: "error", message };

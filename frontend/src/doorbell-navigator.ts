@@ -7,7 +7,7 @@
 // `command_webview` would load the whole app again, which takes about 10
 // seconds on a slow tablet.
 
-import { getHubConfig } from "./api/ha";
+import { waitForHubConfig } from "./api/ha";
 import { errorMessage } from "./errors";
 import type { HomeAssistant } from "./ha-types";
 import { logger } from "./log";
@@ -34,7 +34,7 @@ export function startDoorbellNavigator(): void {
 
 async function run(): Promise<void> {
   const hass = await waitForHass();
-  const doorbell = (await getHubConfig(hass)).doorbell;
+  const doorbell = (await waitForHubConfig(hass)).doorbell;
   const entityId = doorbell?.active_entity;
   const path = doorbell?.tablet_path;
   if (!entityId || !path || !doorbell.tablet_user_id || doorbell.tablet_user_id !== hass.user?.id) return;
