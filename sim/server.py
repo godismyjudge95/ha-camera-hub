@@ -58,6 +58,10 @@ SETTINGS: dict[str, Any] = {
     # Streams (regular expression on the go2rtc name) whose codec the
     # browser is told is unsupported, so the card must use the fallback.
     "undecodable_streams": "",
+    # Home Assistant calls (regular expression on the message type, or on
+    # "domain.service" for a service call) that fail, to test the card's
+    # error feedback: for example "frigate.ptz|camera_hub.pause_zone".
+    "failing_ha_calls": "",
 }
 
 
@@ -237,6 +241,8 @@ class HaClient:
             await asyncio.sleep(SETTINGS["ha_latency_ms"] / 1000)
         msg_id = message["id"]
         try:
+            if failing_call(message):
+                raise RuntimeError("Failed on purpose (simulated)")
             result = await self.answer(msg_id, message)
         except Exception as error:
             LOG.warning("%s failed: %s", message.get("type"), error)
@@ -310,6 +316,8 @@ class HaClient:
             return await frigate.recordings_summary(
                 message["camera"], message.get("timezone", "utc")
             )
+        if kind == "frigate/ptz/info":
+            return {"features": ["pt", "zoom"], "presets": ["home", "Gate"]}
         if kind == "camera/webrtc/get_client_config":
             return {"configuration": {"iceServers": []}}
         if kind == "camera/stream":
@@ -404,6 +412,16 @@ async def post_control(request: web.Request) -> web.Response:
     if body:
         LOG.info("control %s", body)
     return await get_control(request)
+
+
+def failing_call(message: dict[str, Any]) -> bool:
+    pattern = SETTINGS["failing_ha_calls"]
+    if not pattern:
+        return False
+    name = message["type"]
+    if name == "call_service":
+        name = f"{message['domain']}.{message['service']}"
+    return re.search(pattern, name) is not None
 
 
 def undecodable(stream: str) -> bool:

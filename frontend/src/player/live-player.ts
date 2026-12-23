@@ -279,6 +279,7 @@ async function startHls(
   video.srcObject = null;
   video.addEventListener("error", onError);
   video.src = url;
+  // A refused autoplay is not a stream error; the "error" event reports those.
   void video.play().catch(() => undefined);
   return { mode: "hls", close };
 }

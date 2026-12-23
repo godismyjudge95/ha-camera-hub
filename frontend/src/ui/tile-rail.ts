@@ -5,6 +5,7 @@ import type { HomeAssistant, HubCamera } from "../ha-types";
 import { pinnedCameras } from "../pins";
 import { tokens } from "../styles";
 import { defineElement } from "../define";
+import "./still-image";
 
 // Small still images of every camera. A tap selects the camera for the main
 // view; the pin button on a tile pins or unpins the camera. With two or more
@@ -49,7 +50,7 @@ export class TileRail extends LitElement {
     const offline = isCameraOffline(this.hass, camera.entity_id);
     return offline
       ? html`<span class="offline">Offline</span>`
-      : html`<img src=${snapshotUrl(this.hass, camera.entity_id, this.refresh)} alt="" loading="lazy" />`;
+      : html`<camera-hub-still .src=${snapshotUrl(this.hass, camera.entity_id, this.refresh)} lazy></camera-hub-still>`;
   }
 
   private renderGridTile() {
@@ -159,11 +160,10 @@ export class TileRail extends LitElement {
       .selected .image {
         outline-color: var(--ch-accent);
       }
-      img {
+      camera-hub-still {
         width: 100%;
         height: 100%;
-        object-fit: cover;
-        display: block;
+        --ch-still-fit: cover;
       }
       .mosaic {
         display: grid;
@@ -171,7 +171,7 @@ export class TileRail extends LitElement {
         grid-auto-rows: 1fr;
         gap: 2px;
       }
-      .mosaic img,
+      .mosaic camera-hub-still,
       .mosaic .offline {
         position: static;
         min-height: 0;

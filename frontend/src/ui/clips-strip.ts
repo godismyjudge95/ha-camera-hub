@@ -145,9 +145,14 @@ export class ClipsStrip extends LitElement {
         <slot name="actions"></slot>
       </div>
       ${this.store?.error
-        ? html`<div class="empty">Alerts are not available: ${this.store.error}</div>`
+        ? html`<div class="empty">
+            Alerts are not available: ${this.store.error}
+            <button class="retry" @click=${() => this.store?.retry()}>Try again</button>
+          </div>`
         : visible.length === 0
-          ? html`<div class="empty">No alerts in the last ${this.store?.hours ?? 24} hours.</div>`
+          ? html`<div class="empty">
+              ${this.store?.loading ? "Loading alerts…" : `No alerts in the last ${this.store?.hours ?? 24} hours.`}
+            </div>`
           : this.layout === "list"
             ? this.renderList(visible)
             : html`
@@ -343,6 +348,19 @@ export class ClipsStrip extends LitElement {
         padding: 18px 4px;
         font-size: 14px;
         color: var(--ch-text-secondary);
+      }
+      .retry {
+        margin-left: 8px;
+        min-height: 36px;
+        padding: 0 14px;
+        border: 1px solid var(--ch-hairline);
+        border-radius: 999px;
+        background: var(--ch-surface);
+        color: var(--ch-text);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+        touch-action: manipulation;
       }
       .day {
         margin: 14px 4px 6px;

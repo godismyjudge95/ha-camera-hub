@@ -106,6 +106,7 @@ export class VodPlayer {
       await this.fill(1);
       if (this.closed || this.failed) return;
       this.onState("ready");
+      // A refused autoplay leaves the video paused; the Play button starts it.
       void this.video.play().catch(() => undefined);
       void this.fill();
     } catch (error) {
@@ -181,6 +182,7 @@ export class VodPlayer {
     }
     video.currentTime = startAt;
     this.onState("ready");
+    // A refused autoplay leaves the video paused; the Play button starts it.
     void video.play().catch(() => undefined);
   }
 

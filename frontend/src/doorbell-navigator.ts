@@ -15,6 +15,7 @@ import { logger } from "./log";
 const log = logger("doorbell");
 
 const HASS_POLL_MS = 1000;
+const RETRY_MS = 60_000;
 
 // A `subscribe_entities` message: "a" adds entities with their whole state
 // (also after a reconnect), "c" gives the changes of an entity.
@@ -28,8 +29,13 @@ export function stateInMessage(message: EntitiesMessage, entityId: string): stri
   return message.a?.[entityId]?.s ?? message.c?.[entityId]?.["+"]?.s;
 }
 
+// Any page can run this, with no card to show a failure on, so a failure
+// goes to the log and the navigator tries again.
 export function startDoorbellNavigator(): void {
-  void run().catch((error) => log.warn(`The doorbell cannot open the tablet's dashboard: ${errorMessage(error)}`));
+  void run().catch((error) => {
+    log.warn(`The doorbell cannot open the tablet's dashboard: ${errorMessage(error)}. Trying again in 60 s.`);
+    setTimeout(startDoorbellNavigator, RETRY_MS);
+  });
 }
 
 async function run(): Promise<void> {

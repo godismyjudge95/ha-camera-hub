@@ -1,5 +1,6 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 
+import { ACTIVITY_EVENT, ActivityStore, type ActivityRequest, track } from "./activity";
 import { type CastChoice, castingPlayers, getCastList, isCastReceiver } from "./api/cast";
 import { waitForHubConfig } from "./api/ha";
 import {
@@ -17,6 +18,7 @@ import { type PinView, homeView, pinnedCameras, togglePinView } from "./pins";
 import { ReviewStore } from "./review-store";
 import type { Review } from "./reviews";
 import { tokens } from "./styles";
+import "./ui/activity-layer";
 import "./ui/camera-grid";
 import "./ui/cast-dialog";
 import "./ui/cast-screen";
@@ -102,6 +104,8 @@ export class CameraHubCard extends LitElement {
     fullscreen: { state: true },
     pausesOpen: { state: true },
     castChoice: { state: true },
+    castLoading: { state: true },
+    activityRevision: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -127,6 +131,10 @@ export class CameraHubCard extends LitElement {
   // The Cast dialog is open, with these cameras chosen. The card keeps the
   // choice: Lit sets the dialog's properties again on every render.
   declare castChoice: CastChoice | undefined;
+  // The card reads the cameras of the TV that casts now.
+  declare castLoading: boolean;
+  // Changes when an activity toast changes, so the card renders again.
+  declare activityRevision: number;
   // The camera in the main view.
   declare selected: string | undefined;
   // Changes every SNAPSHOT_REFRESH_MS while the page is visible, so the
@@ -155,6 +163,7 @@ export class CameraHubCard extends LitElement {
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private shiftTimer?: ReturnType<typeof setInterval>;
   private readonly reviewStore = new ReviewStore();
+  private readonly activities = new ActivityStore(() => this.activityRevision++);
   private stopHeaderTracking = () => {};
   private readonly resizeObserver = new ResizeObserver(([entry]) => {
     this.phone = entry.contentRect.width < PHONE_MAX_WIDTH;
@@ -177,6 +186,15 @@ export class CameraHubCard extends LitElement {
     this.tab = "cameras";
     this.timelineOpen = false;
     this.playbackPosition = null;
+    this.castLoading = false;
+    this.activityRevision = 0;
+    // The work that the card's components start shows on this card only.
+    this.addEventListener(ACTIVITY_EVENT, (event) => {
+      event.stopPropagation();
+      const request = (event as CustomEvent<ActivityRequest>).detail;
+      request.handle = this.activities.start(request.label);
+    });
+    this.addEventListener("activity-dismiss", (event) => this.activities.dismiss((event as CustomEvent<number>).detail));
     this.reviewStore.onChange(() => this.reviewsRevision++);
     // Any touch on the card counts as activity, also on controls that stop
     // the event from bubbling further.
@@ -276,6 +294,7 @@ export class CameraHubCard extends LitElement {
     this.stopHeaderTracking();
     this.idle.stop();
     this.reviewStore.stop();
+    this.activities.clear();
     this.loadStarted = false;
     this.loadGeneration++;
   }
@@ -431,6 +450,9 @@ export class CameraHubCard extends LitElement {
     ];
     return html`<div class=${classes.join(" ")}>
       ${this.renderContent()}
+      ${this.receiver
+        ? nothing
+        : html`<camera-hub-activity-layer .activities=${this.activities.visible}></camera-hub-activity-layer>`}
     </div>`;
   }
 
@@ -531,6 +553,7 @@ export class CameraHubCard extends LitElement {
             .targets=${this.load.config.cast_targets}
             .casting=${this.castingPlayers()}
             .chosen=${this.castChoice}
+            .loading=${this.castLoading}
           ></camera-hub-cast-dialog>`
         : nothing}
       ${ringing && doorbell?.camera && doorbell.active_entity
@@ -611,9 +634,9 @@ export class CameraHubCard extends LitElement {
       return;
     }
     this.setExpanded(false);
-    surface.requestFullscreen().catch((error: unknown) => {
-      log.warn(`The card could not go fullscreen: ${errorMessage(error)}`);
-    });
+    void track(this, { label: "Going fullscreen", failure: "The card could not go fullscreen" }, () =>
+      surface.requestFullscreen(),
+    );
   }
 
   private castingPlayers(): string[] {
@@ -628,13 +651,15 @@ export class CameraHubCard extends LitElement {
     this.castChoice = { cameras: pinned.length > 0 ? pinned : this.selected ? [this.selected] : [], live: null };
     const casting = this.castingPlayers();
     if (casting.length === 0) return;
-    try {
-      const list = await getCastList(this.hass);
-      if (this.castChoice && list.player && casting.includes(list.player) && list.cameras.length > 0) {
-        this.castChoice = { cameras: list.cameras, live: list.live };
-      }
-    } catch (error) {
-      log.warn(`The card could not read the cast cameras: ${errorMessage(error)}`);
+    this.castLoading = true;
+    const list = await track(
+      this,
+      { label: "Reading the cameras on the TV", failure: "The cameras on the TV did not load" },
+      getCastList(this.hass),
+    );
+    this.castLoading = false;
+    if (this.castChoice && list?.player && casting.includes(list.player) && list.cameras.length > 0) {
+      this.castChoice = { cameras: list.cameras, live: list.live };
     }
   }
 

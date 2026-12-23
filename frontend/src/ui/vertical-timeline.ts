@@ -56,6 +56,9 @@ export class VerticalTimeline extends LitElement {
     view: { state: true },
     dragTime: { state: true },
     visibleDay: { state: true },
+    summaryError: { state: true },
+    failedDays: { state: true },
+    loadingDayCount: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -73,6 +76,13 @@ export class VerticalTimeline extends LitElement {
   declare dragTime: number | null;
   // The local day at the top of the visible part.
   declare visibleDay: string;
+  // The last summary load failed, with this message. The days shown, if
+  // any, are from an earlier load.
+  declare summaryError: string | undefined;
+  // Days whose events did not load. They load again only after Try again,
+  // so a scroll does not ask again and again.
+  declare failedDays: ReadonlySet<string>;
+  declare loadingDayCount: number;
 
   private readonly loadingDays = new Set<string>();
   // True after the user scrolls away; the timeline then stops following
@@ -92,6 +102,8 @@ export class VerticalTimeline extends LitElement {
     this.view = [0, 2000];
     this.dragTime = null;
     this.visibleDay = localDay(this.now);
+    this.failedDays = new Set();
+    this.loadingDayCount = 0;
   }
 
   private get viewport(): HTMLElement | null {
@@ -145,6 +157,9 @@ export class VerticalTimeline extends LitElement {
       this.days = [];
       this.reviews = new Map();
       this.loadingDays.clear();
+      this.loadingDayCount = 0;
+      this.failedDays = new Set();
+      this.summaryError = undefined;
       this.browsing = false;
       void this.loadSummary();
     }
@@ -167,10 +182,13 @@ export class VerticalTimeline extends LitElement {
       const days = parseRecordingSummary(
         await cachedRecordingsSummary(this.hass, camera.instance_id, camera.frigate_name),
       );
-      if (camera === this.camera) this.days = days;
+      if (camera !== this.camera) return;
+      this.days = days;
+      this.summaryError = undefined;
     } catch (error) {
-      log.warn(`The recordings of ${camera.frigate_name} did not load: ${errorMessage(error)}`);
-      this.days = [];
+      if (camera !== this.camera) return;
+      this.summaryError = errorMessage(error);
+      log.warn(`The recordings of ${camera.frigate_name} did not load: ${this.summaryError}`);
     }
   }
 
@@ -181,21 +199,53 @@ export class VerticalTimeline extends LitElement {
     const oldest = timeAt(this.scale, this.view[1]);
     for (let time = newest; time >= oldest - 86_400; time -= 86_400) {
       const day = localDay(time);
-      if (this.reviews.has(day) || this.loadingDays.has(day)) continue;
+      if (this.reviews.has(day) || this.loadingDays.has(day) || this.failedDays.has(day)) continue;
       this.loadingDays.add(day);
+      this.loadingDayCount = this.loadingDays.size;
       const start = localTime(day);
       cachedDayReviews(this.hass, camera.instance_id, camera.frigate_name, start).then(
         (reviews) => {
-          this.loadingDays.delete(day);
           if (camera !== this.camera) return;
+          this.loadingDays.delete(day);
+          this.loadingDayCount = this.loadingDays.size;
           this.reviews = new Map(this.reviews).set(day, reviews);
         },
         (error) => {
           log.warn(`The events of ${camera.frigate_name} on ${day} did not load: ${errorMessage(error)}`);
+          if (camera !== this.camera) return;
           this.loadingDays.delete(day);
+          this.loadingDayCount = this.loadingDays.size;
+          this.failedDays = new Set(this.failedDays).add(day);
         },
       );
     }
+  }
+
+  private retry(): void {
+    if (this.summaryError) void this.loadSummary();
+    this.failedDays = new Set();
+    this.loadVisibleReviews();
+  }
+
+  // What did not load, at the bottom of the timeline, or that it loads.
+  private renderState() {
+    const failedDays = this.failedDays.size;
+    if (this.summaryError || failedDays) {
+      const text = this.summaryError
+        ? this.days.length
+          ? "The recordings did not update"
+          : `The recordings did not load: ${this.summaryError}`
+        : failedDays === 1
+          ? "The events of 1 day did not load"
+          : `The events of ${failedDays} days did not load`;
+      return html`<div class="state problem" role="alert">
+        <ha-icon icon="mdi:alert-circle"></ha-icon><span>${text}</span>
+        <button @click=${() => this.retry()}>Try again</button>
+      </div>`;
+    }
+    const loading = this.days.length === 0 ? "Loading recordings…" : this.loadingDayCount > 0 ? "Loading events…" : "";
+    if (loading) return html`<div class="state loading"><span class="spinner"></span>${loading}</div>`;
+    return nothing;
   }
 
   private scrollToY(top: number): void {
@@ -420,7 +470,7 @@ export class VerticalTimeline extends LitElement {
             </div>
           </div>
         </div>
-        ${this.days.length === 0 ? html`<div class="empty">Loading recordings…</div>` : nothing}
+        ${this.renderState()}
       </div>
     `;
   }
@@ -607,12 +657,69 @@ export class VerticalTimeline extends LitElement {
       .playhead.dragging .pill {
         transform: scale(1.08);
       }
-      .empty {
+      .state {
         position: absolute;
-        inset: auto 0 16px 0;
-        text-align: center;
+        inset: auto 12px 12px 12px;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: fit-content;
+        margin-inline: auto;
+        box-sizing: border-box;
+        padding: 6px 12px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.6);
         font-size: 13px;
         color: var(--ch-text-secondary);
+        pointer-events: none;
+        --mdc-icon-size: 18px;
+      }
+      /* A quick load (from the cache) shows nothing. */
+      .state.loading {
+        animation: ch-appear 0s 300ms both;
+      }
+      @keyframes ch-appear {
+        from {
+          visibility: hidden;
+        }
+      }
+      .state.problem {
+        padding: 4px 4px 4px 12px;
+        border-radius: var(--ch-radius-tile);
+        color: var(--ch-text);
+        pointer-events: auto;
+      }
+      .state.problem > ha-icon {
+        flex: none;
+        color: var(--ch-red);
+      }
+      .state button {
+        flex: none;
+        min-height: 36px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 999px;
+        background: var(--ch-surface-raised);
+        color: var(--ch-text);
+        font: inherit;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      .state .spinner {
+        flex: none;
+        width: 12px;
+        height: 12px;
+        border: 2px solid rgba(255, 255, 255, 0.25);
+        border-top-color: var(--ch-text);
+        border-radius: 50%;
+        animation: ch-spin 0.9s linear infinite;
+      }
+      @keyframes ch-spin {
+        to {
+          transform: rotate(360deg);
+        }
       }
     `,
   ];

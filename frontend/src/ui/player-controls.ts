@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 
+import { track } from "../activity";
 import { tokens } from "../styles";
 import { defineElement } from "../define";
 
@@ -36,6 +37,16 @@ export type ControlAction =
   | { action: "rate"; rate: number };
 
 const RATES = [1, 2, 4];
+
+// The Play button's work. A pause or a new source while the video starts
+// is not a failure.
+export function playVideo(source: EventTarget, video: HTMLVideoElement): Promise<unknown> {
+  return track(source, { label: "Starting the video", failure: "The video did not play" }, () =>
+    video.play().catch((error: unknown) => {
+      if ((error as { name?: string }).name !== "AbortError") throw error;
+    }),
+  );
+}
 
 // The control bar of a video. It only shows state and reports each tap as a
 // `control` event; the view that owns the video acts on it.

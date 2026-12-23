@@ -11,8 +11,12 @@ import { cellStream } from "./grid-layout";
 import { type Box, tvLayout } from "./tv-layout";
 import "./tv-live";
 import { defineElement } from "../define";
+import "./still-image";
 
 const log = logger("cast");
+
+// The TV has no input: after a failed subscription it tries again by itself.
+const RETRY_MS = 15_000;
 
 // The card on a TV (Home Assistant Cast): only the cameras that a phone or
 // tablet cast. A Chromecast plays only one video at a time, so one camera
@@ -30,6 +34,7 @@ export class CastScreen extends LitElement {
     doorbell: { attribute: false },
     list: { state: true },
     size: { state: true },
+    error: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -41,7 +46,10 @@ export class CastScreen extends LitElement {
   declare list: CastList | undefined;
   // The size of the screen (CSS pixels).
   declare size: [number, number];
+  // The cast list did not arrive, with this message.
+  declare error: string | undefined;
 
+  private retryTimer?: ReturnType<typeof setTimeout>;
   private unsubscribe?: Promise<() => Promise<void>>;
   private readonly onWindowResize = () => (this.size = [window.innerWidth, window.innerHeight]);
 
@@ -63,16 +71,26 @@ export class CastScreen extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("resize", this.onWindowResize);
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     void this.unsubscribe?.then((stop) => stop()).catch(() => undefined);
     this.unsubscribe = undefined;
   }
 
   private subscribe(): void {
-    if (!this.hass || this.unsubscribe) return;
-    this.unsubscribe = subscribeCastList(this.hass, (list) => (this.list = list));
+    if (!this.hass || this.unsubscribe || this.retryTimer) return;
+    this.unsubscribe = subscribeCastList(this.hass, (list) => {
+      this.list = list;
+      this.error = undefined;
+    });
     this.unsubscribe.catch((error: unknown) => {
-      log.error(`The TV cannot get the cast cameras: ${errorMessage(error)}`);
+      this.error = errorMessage(error);
+      log.error(`The TV cannot get the cast cameras: ${this.error}`);
       this.unsubscribe = undefined;
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        this.subscribe();
+      }, RETRY_MS);
     });
   }
 
@@ -82,7 +100,11 @@ export class CastScreen extends LitElement {
 
   override render() {
     const [width, height] = this.size;
-    if (!this.list) return nothing;
+    if (!this.list) {
+      return this.error
+        ? html`<div class="notice">The cast cameras did not load: ${this.error}. Trying again…</div>`
+        : nothing;
+    }
     if (this.doorbell) {
       const { live } = tvLayout(0, width, height);
       return this.live(this.doorbell, live, `${this.doorbell.name} · The doorbell rang`);
@@ -119,7 +141,7 @@ export class CastScreen extends LitElement {
     return html`<div class="still" style=${position(box)}>
       ${isCameraOffline(this.hass, camera.entity_id)
         ? html`<span class="offline">Offline</span>`
-        : html`<img src=${snapshotUrl(this.hass, camera.entity_id, this.snapshotRefresh) ?? ""} alt="" />`}
+        : html`<camera-hub-still .src=${snapshotUrl(this.hass, camera.entity_id, this.snapshotRefresh)}></camera-hub-still>`}
       <span class="label">${camera.name}</span>
     </div>`;
   }
@@ -142,8 +164,7 @@ export class CastScreen extends LitElement {
         box-sizing: border-box;
         border: 2px solid #000;
       }
-      .still img {
-        display: block;
+      .still camera-hub-still {
         width: 100%;
         height: 100%;
       }

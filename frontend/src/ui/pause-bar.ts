@@ -1,12 +1,9 @@
 import { LitElement, css, html, nothing } from "lit";
 
 import type { HomeAssistant, HubZone } from "../ha-types";
+import { track } from "../activity";
 import { tokens } from "../styles";
-import { errorMessage } from "../errors";
-import { logger } from "../log";
 import { defineElement } from "../define";
-
-const log = logger("pause");
 
 const DURATIONS = [
   { minutes: 15, label: "15m" },
@@ -25,11 +22,15 @@ export class PauseBar extends LitElement {
     hass: { attribute: false },
     zones: { attribute: false },
     now: { state: true },
+    pending: { state: true },
   };
 
   declare hass: HomeAssistant;
   declare zones: HubZone[];
   declare now: number;
+  // The zones (or "all") whose pause or resume Home Assistant has not
+  // answered yet. Their buttons wait.
+  declare pending: ReadonlySet<string>;
 
   private clock?: ReturnType<typeof setInterval>;
 
@@ -37,6 +38,7 @@ export class PauseBar extends LitElement {
     super();
     this.zones = [];
     this.now = Date.now();
+    this.pending = new Set();
   }
 
   override connectedCallback(): void {
@@ -66,10 +68,18 @@ export class PauseBar extends LitElement {
     return rest ? `${hours}h ${rest}m` : `${hours}h`;
   }
 
-  private call(service: "pause_zone" | "resume_zone", zone: string, minutes?: number): void {
-    this.hass
-      .callService("camera_hub", service, minutes ? { zone, minutes } : { zone })
-      .catch((error) => log.error(`camera_hub.${service} for ${zone} failed: ${errorMessage(error)}`));
+  private async call(service: "pause_zone" | "resume_zone", zone: string, minutes?: number): Promise<void> {
+    const name = zone === ALL ? "all zones" : (this.zones.find((item) => item.id === zone)?.name ?? zone);
+    const text =
+      service === "pause_zone"
+        ? { label: `Pausing the alerts of ${name}`, failure: `The alerts of ${name} were not paused` }
+        : { label: `Turning on the alerts of ${name}`, failure: `The alerts of ${name} were not turned on` };
+    this.pending = new Set(this.pending).add(zone);
+    // The zone's row shows the result when Home Assistant changes its state.
+    await track(this, text, this.hass.callService("camera_hub", service, minutes ? { zone, minutes } : { zone }));
+    const pending = new Set(this.pending);
+    pending.delete(zone);
+    this.pending = pending;
   }
 
   override render() {
@@ -110,12 +120,20 @@ export class PauseBar extends LitElement {
       <div class="chips wrap">
         ${DURATIONS.map(
           (duration) =>
-            html`<button class="chip" @click=${() => this.call("pause_zone", zone, duration.minutes)}>
+            html`<button
+              class="chip"
+              ?disabled=${this.pending.has(zone)}
+              @click=${() => void this.call("pause_zone", zone, duration.minutes)}
+            >
               ${duration.label}
             </button>`,
         )}
         ${paused
-          ? html`<button class="chip resume" @click=${() => this.call("resume_zone", zone)}>
+          ? html`<button
+              class="chip resume"
+              ?disabled=${this.pending.has(zone)}
+              @click=${() => void this.call("resume_zone", zone)}
+            >
               <ha-icon icon="mdi:bell-ring-outline"></ha-icon>Resume
             </button>`
           : nothing}
@@ -152,6 +170,10 @@ export class PauseBar extends LitElement {
         cursor: pointer;
         touch-action: manipulation;
         --mdc-icon-size: 18px;
+      }
+      .chip:disabled {
+        opacity: 0.5;
+        cursor: progress;
       }
       .chip:active {
         transform: scale(0.96);

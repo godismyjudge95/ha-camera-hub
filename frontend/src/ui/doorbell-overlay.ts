@@ -4,14 +4,11 @@ import { snapshotUrl } from "../api/snapshot";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { LivePlayer, type PlayerStatus } from "../player/live-player";
 import { Talk, type TalkUpdate, talkUnavailableReason } from "../player/talk";
+import { track } from "../activity";
 import { spinnerStyles, tokens } from "../styles";
-import { errorMessage } from "../errors";
-import { logger } from "../log";
 import "./talk-banner";
 import { ZoomPan } from "./zoom";
 import { defineElement } from "../define";
-
-const log = logger("doorbell");
 
 // Without a touch, the doorbell closes after this long. Each touch and each
 // new ring starts it again; it never closes while someone talks.
@@ -29,6 +26,7 @@ export class DoorbellOverlay extends LitElement {
     talkUpdate: { state: true },
     muted: { state: true },
     now: { state: true },
+    dismissing: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -42,6 +40,8 @@ export class DoorbellOverlay extends LitElement {
   declare talkUpdate: TalkUpdate;
   declare muted: boolean;
   declare now: number;
+  // Home Assistant has not answered the dismiss yet.
+  declare dismissing: boolean;
 
   private player?: LivePlayer;
   private zoomPan?: ZoomPan;
@@ -59,6 +59,7 @@ export class DoorbellOverlay extends LitElement {
     this.talkUpdate = { phase: "idle", level: 0 };
     this.muted = true;
     this.now = Date.now();
+    this.dismissing = false;
     this.addEventListener("pointerdown", () => this.keepOpen());
   }
 
@@ -121,15 +122,26 @@ export class DoorbellOverlay extends LitElement {
     if (this.talkUpdate.phase === "talking" || this.talkUpdate.phase === "connecting") {
       this.keepOpen();
     } else if (this.now >= this.closeAt) {
-      this.dismiss();
+      void this.dismiss();
     }
   }
 
-  private dismiss(): void {
+  // The overlay goes when the integration turns the doorbell sensor off.
+  // After a failure it stays, and closes by itself again after a while.
+  private async dismiss(): Promise<void> {
+    if (this.dismissing) return;
     clearInterval(this.clock);
-    this.hass
-      .callService("camera_hub", "dismiss_doorbell")
-      .catch((error) => log.error(`camera_hub.dismiss_doorbell failed: ${errorMessage(error)}`));
+    this.dismissing = true;
+    const done = await track(
+      this,
+      { label: "Closing the doorbell", failure: "The doorbell did not close" },
+      this.hass.callService("camera_hub", "dismiss_doorbell").then(() => true),
+    );
+    this.dismissing = false;
+    if (!done && this.isConnected) {
+      this.keepOpen();
+      this.clock = setInterval(() => this.tick(), 250);
+    }
   }
 
   private startTalking(event: PointerEvent): void {
@@ -200,9 +212,9 @@ export class DoorbellOverlay extends LitElement {
             <ha-icon icon=${this.muted ? "mdi:volume-off" : "mdi:volume-high"}></ha-icon>
             ${this.muted ? "Sound on" : "Sound off"}
           </button>
-          <button class="action dismiss" @click=${this.dismiss}>
+          <button class="action dismiss" ?disabled=${this.dismissing} @click=${() => void this.dismiss()}>
             <ha-icon icon="mdi:close"></ha-icon>
-            Dismiss
+            ${this.dismissing ? "Closing…" : "Dismiss"}
           </button>
         </div>
         <div class="countdown" style="transform: scaleX(${left})"></div>

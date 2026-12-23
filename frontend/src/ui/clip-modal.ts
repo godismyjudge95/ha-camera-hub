@@ -6,10 +6,11 @@ import { VodPlayer, type VodState } from "../player/vod-player";
 import { type Review, clipPlaylistPath, reviewLabel, thumbnailPath } from "../reviews";
 import { spinnerStyles, tokens } from "../styles";
 import type { ControlAction } from "./player-controls";
-import "./player-controls";
+import { playVideo } from "./player-controls";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
-import { fileName, saveFrame, saveRecording } from "../save";
+import { fileName, saveFrame, saveRecording, savedMessage } from "../save";
+import { track } from "../activity";
 import { ZoomPan } from "./zoom";
 import { defineElement } from "../define";
 
@@ -31,7 +32,6 @@ export class ClipModal extends LitElement {
     position: { state: true },
     duration: { state: true },
     rate: { state: true },
-    notice: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -48,11 +48,9 @@ export class ClipModal extends LitElement {
   declare position: number;
   declare duration: number;
   declare rate: number;
-  declare notice: string | undefined;
 
   private player?: VodPlayer;
   private zoomPan?: ZoomPan;
-  private noticeTimer?: ReturnType<typeof setTimeout>;
 
   constructor() {
     super();
@@ -85,7 +83,6 @@ export class ClipModal extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener("keydown", this.onKeyDown);
-    clearTimeout(this.noticeTimer);
     this.zoomPan?.destroy();
     this.player?.close();
   }
@@ -116,6 +113,7 @@ export class ClipModal extends LitElement {
     this.position = 0;
     void signedUrls.get(this.hass, thumbnailPath(this.instanceId, this.review)).then(
       (url) => (this.poster = url),
+      // Without the poster the spinner shows until the clip plays.
       () => undefined,
     );
     const path = clipPlaylistPath(this.instanceId, this.review);
@@ -143,7 +141,7 @@ export class ClipModal extends LitElement {
     if (!video) return;
     switch (control.action) {
       case "play":
-        void video.play();
+        void playVideo(this, video);
         break;
       case "pause":
         video.pause();
@@ -164,38 +162,28 @@ export class ClipModal extends LitElement {
       case "unmute":
         this.muted = false;
         break;
-      case "snapshot":
-        void this.save(() =>
-          saveFrame(video, fileName(this.cameraName, this.review.start_time + video.currentTime - 2, "jpg")),
+      case "snapshot": {
+        const name = fileName(this.cameraName, this.review.start_time + video.currentTime - 2, "jpg");
+        void track(
+          this,
+          { label: "Saving the picture", failure: "The picture was not saved", success: savedMessage("picture") },
+          () => saveFrame(video, name),
         );
         break;
+      }
       case "save-clip":
         if (this.review.end_time !== null) {
           const { camera, start_time: start, end_time: end } = this.review;
-          void this.save(async () => {
-            await saveRecording(this.hass, this.instanceId, camera, start - 2, end + 2, fileName(this.cameraName, start, "mp4"));
-            this.showNotice("The clip is downloading.");
-          });
+          const name = fileName(this.cameraName, start, "mp4");
+          void track(
+            this,
+            { label: "Downloading the clip", failure: "The clip was not saved", success: savedMessage("clip") },
+            (report) => saveRecording(this.hass, this.instanceId, camera, start - 2, end + 2, name, report),
+          );
         }
         break;
       default:
         break;
-    }
-  }
-
-  private showNotice(message: string): void {
-    this.notice = message;
-    clearTimeout(this.noticeTimer);
-    this.noticeTimer = setTimeout(() => (this.notice = undefined), 5000);
-  }
-
-  private async save(action: () => Promise<void>): Promise<void> {
-    try {
-      await action();
-    } catch (error) {
-      const message = errorMessage(error);
-      log.warn(`Saving from an alert clip failed: ${message}`);
-      this.showNotice(`Not saved: ${message}`);
     }
   }
 
@@ -226,7 +214,6 @@ export class ClipModal extends LitElement {
               ? html`<img class="poster" src=${this.poster} alt="" draggable="false" />`
               : nothing}
           </div>
-          ${this.notice ? html`<div class="notice">${this.notice}</div>` : nothing}
           ${this.vodState === "error"
             ? html`<div class="message">${this.message}</div>`
             : !this.playing
@@ -311,17 +298,6 @@ export class ClipModal extends LitElement {
         position: absolute;
         inset: 0;
         will-change: transform;
-      }
-      .notice {
-        position: absolute;
-        top: 12px;
-        left: 50%;
-        transform: translateX(-50%);
-        padding: 8px 14px;
-        border-radius: 999px;
-        background: rgba(0, 0, 0, 0.7);
-        font-size: 14px;
-        white-space: nowrap;
       }
       video,
       .poster {

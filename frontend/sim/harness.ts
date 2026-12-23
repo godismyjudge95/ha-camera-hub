@@ -273,7 +273,7 @@ async function ring(): Promise<Timing> {
 }
 
 const PROFILES: Record<string, Record<string, unknown>> = {
-  "Wired": { latency_ms: 0, jitter_ms: 0, bandwidth_kbps: 0, http_error_rate: 0, stream_drop_after_s: 0, ha_latency_ms: 0 },
+  "Wired": { latency_ms: 0, jitter_ms: 0, bandwidth_kbps: 0, http_error_rate: 0, stream_drop_after_s: 0, ha_latency_ms: 0, failing_ha_calls: "" },
   "Good Wi-Fi": { latency_ms: 15, jitter_ms: 10, bandwidth_kbps: 40_000, http_error_rate: 0, ha_latency_ms: 10 },
   "Tablet Wi-Fi": { latency_ms: 40, jitter_ms: 40, bandwidth_kbps: 8_000, http_error_rate: 0, ha_latency_ms: 30 },
   "Weak Wi-Fi": { latency_ms: 150, jitter_ms: 150, bandwidth_kbps: 2_500, http_error_rate: 0.03, ha_latency_ms: 120 },
@@ -318,6 +318,9 @@ function panel(): void {
     button("Streams drop every 20 s", () => control({ settings: { stream_drop_after_s: 20 } })),
     button("HA down 5 s", () => control({ action: "drop_ha", seconds: 5 })),
     button("10 % failed requests", () => control({ settings: { http_error_rate: 0.1 } })),
+    button("HA calls fail (PTZ, pause, timeline)", () =>
+      control({ settings: { failing_ha_calls: "frigate\\.ptz$|camera_hub\\.(pause|resume)_zone|frigate/recordings/summary" } }),
+    ),
   );
   row(
     "Scenarios",

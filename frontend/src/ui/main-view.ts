@@ -10,12 +10,13 @@ import { VodPlayer, type VodState } from "../player/vod-player";
 import { recordingPlaylistPath } from "../reviews";
 import { spinnerStyles, tokens } from "../styles";
 import type { ControlAction, TalkState } from "./player-controls";
-import "./player-controls";
+import { playVideo } from "./player-controls";
 import "./ptz-pad";
 import "./talk-banner";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
-import { fileName, saveFrame, saveRecording } from "../save";
+import { fileName, saveFrame, saveRecording, savedMessage } from "../save";
+import { track } from "../activity";
 import { NO_ZOOM, ZoomPan, type ZoomState } from "./zoom";
 import { defineElement } from "../define";
 
@@ -86,7 +87,6 @@ export class MainView extends LitElement {
     recording: { state: true },
     now: { state: true },
     savePanelOpen: { state: true },
-    notice: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -122,8 +122,6 @@ export class MainView extends LitElement {
   declare now: number;
   // The panel to save a clip from the playback position is open.
   declare savePanelOpen: boolean;
-  // A short message over the video, for example after a save failed.
-  declare notice: string | undefined;
 
   private readonly talk = new Talk(
     () => this.hass,
@@ -137,7 +135,6 @@ export class MainView extends LitElement {
   private hideTimer?: ReturnType<typeof setTimeout>;
   private zoomPan?: ZoomPan;
   private recordTimer?: ReturnType<typeof setInterval>;
-  private noticeTimer?: ReturnType<typeof setTimeout>;
 
   constructor() {
     super();
@@ -190,7 +187,6 @@ export class MainView extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     clearTimeout(this.hideTimer);
-    clearTimeout(this.noticeTimer);
     clearInterval(this.recordTimer);
     this.stopLive();
     this.closeVod();
@@ -379,6 +375,7 @@ export class MainView extends LitElement {
     void signedUrls
       .get(this.hass, path)
       .then((url) => prefetchRecording(url, time - windowStart))
+      // Only a head start: the playback itself reports its errors.
       .catch(() => undefined);
   }
 
@@ -447,7 +444,7 @@ export class MainView extends LitElement {
         this.muted = false;
         break;
       case "play":
-        void video?.play();
+        if (video) void playVideo(this, video);
         break;
       case "pause":
         video?.pause();
@@ -506,12 +503,6 @@ export class MainView extends LitElement {
 
   // --- Saving -----------------------------------------------------------------
 
-  private showNotice(message: string): void {
-    this.notice = message;
-    clearTimeout(this.noticeTimer);
-    this.noticeTimer = setTimeout(() => (this.notice = undefined), 5000);
-  }
-
   // The time the view shows: the playback time, or now when live.
   private shownTime(): number {
     return this.playback ? this.playback.windowStart + this.position : Date.now() / 1000;
@@ -523,26 +514,23 @@ export class MainView extends LitElement {
       ? this.vodVideo
       : this.renderRoot.querySelectorAll<HTMLVideoElement>("video.live")[this.shown]) as HTMLVideoElement | null;
     if (!camera || !video) return;
-    try {
-      await saveFrame(video, fileName(camera.name, this.shownTime(), "jpg"));
-    } catch (error) {
-      const message = errorMessage(error);
-      log.warn(`A still of ${camera.name} was not saved: ${message}`);
-      this.showNotice(`The picture was not saved: ${message}`);
-    }
+    const name = fileName(camera.name, this.shownTime(), "jpg");
+    await track(
+      this,
+      { label: "Saving the picture", failure: "The picture was not saved", success: savedMessage("picture") },
+      () => saveFrame(video, name),
+    );
   }
 
   private async saveClip(start: number, end: number): Promise<void> {
     const camera = this.camera;
     if (!camera) return;
-    try {
-      await saveRecording(this.hass, camera.instance_id, camera.frigate_name, start, end, fileName(camera.name, start, "mp4"));
-      this.showNotice("The clip is downloading.");
-    } catch (error) {
-      const message = errorMessage(error);
-      log.warn(`A clip of ${camera.name} was not saved: ${message}`);
-      this.showNotice(`The clip was not saved: ${message}`);
-    }
+    const name = fileName(camera.name, start, "mp4");
+    await track(
+      this,
+      { label: "Downloading the clip", failure: "The clip was not saved", success: savedMessage("clip") },
+      (report) => saveRecording(this.hass, camera.instance_id, camera.frigate_name, start, end, name, report),
+    );
   }
 
   private saveFromPosition(seconds: number): void {
@@ -707,7 +695,7 @@ export class MainView extends LitElement {
           </div>
         </div>
         ${this.renderRecording()} ${this.renderSavePanel()}
-        ${message || this.notice ? html`<div class="message">${message ?? this.notice}</div>` : nothing}
+        ${message ? html`<div class="message">${message}</div>` : nothing}
         <camera-hub-talk-banner .talk=${this.talkUpdate}></camera-hub-talk-banner>
         ${live && this.ptzOpen && camera?.ptz
           ? html`<camera-hub-ptz-pad class="ptz" .hass=${this.hass} .camera=${camera}></camera-hub-ptz-pad>`

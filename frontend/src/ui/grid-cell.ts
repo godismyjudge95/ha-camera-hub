@@ -5,6 +5,7 @@ import type { HomeAssistant, HubCamera } from "../ha-types";
 import { LivePlayer, type PlayerStatus } from "../player/live-player";
 import { tokens } from "../styles";
 import { defineElement } from "../define";
+import "./still-image";
 
 // One camera of the pinned grid: its live video, without controls. A tap
 // shows the camera in the main view, with all its controls.
@@ -96,12 +97,10 @@ export class GridCell extends LitElement {
         <video class=${playing ? "on" : ""} muted playsinline autoplay></video>
         ${offline
           ? nothing
-          : html`<img
+          : html`<camera-hub-still
               class="snapshot ${playing ? "faded" : ""}"
-              src=${snapshotUrl(this.hass, this.camera.entity_id, this.snapshotRefresh)}
-              alt=""
-              draggable="false"
-            />`}
+              .src=${snapshotUrl(this.hass, this.camera.entity_id, this.snapshotRefresh)}
+            ></camera-hub-still>`}
         <span class="label">
           <span class=${playing || offline ? `dot ${playing ? "live" : ""}` : "label-spinner"}></span>${this.camera.name}
         </span>

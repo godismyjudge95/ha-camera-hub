@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 
 import { type CastChoice, dashboardView, liveCamera, startCast, stopCast, updateCast } from "../api/cast";
-import { errorMessage } from "../errors";
+import { track } from "../activity";
 import type { CastTarget, HomeAssistant, HubCamera } from "../ha-types";
 import { tokens } from "../styles";
 import { defineElement } from "../define";
@@ -18,9 +18,9 @@ export class CastDialog extends LitElement {
     targets: { attribute: false },
     casting: { attribute: false },
     chosen: { attribute: false },
+    loading: { attribute: false },
     player: { state: true },
     busy: { state: true },
-    message: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -31,10 +31,12 @@ export class CastDialog extends LitElement {
   // The ticked cameras (entity ids), in the order the TV shows them, and
   // the live one.
   declare chosen: CastChoice;
+  // The card still reads the cameras of the TV that casts.
+  declare loading: boolean;
   // The Cast device (entity id).
   declare player: string | undefined;
+  // A cast, an update or a stop runs; the card shows its result.
   declare busy: boolean;
-  declare message: string | undefined;
 
   constructor() {
     super();
@@ -43,6 +45,7 @@ export class CastDialog extends LitElement {
     this.casting = [];
     this.chosen = { cameras: [], live: null };
     this.busy = false;
+    this.loading = false;
   }
 
   // First the Cast device that casts now, so it can be stopped or changed.
@@ -90,25 +93,26 @@ export class CastDialog extends LitElement {
     else if (view) action = startCast(this.hass, this.player, choice, view);
     else return;
     const count = choice.cameras.length === 1 ? "1 camera" : `${choice.cameras.length} cameras`;
-    void this.run(action, "Casting…", `${this.playerName()} shows ${count}.`);
+    void this.run(action, {
+      label: `Casting to ${this.playerName()}`,
+      success: `${this.playerName()} shows ${count}`,
+      failure: `${this.playerName()} did not start casting`,
+    });
   }
 
   private stop(): void {
     if (!this.player) return;
-    void this.run(stopCast(this.hass, this.player), "Stopping…", `${this.playerName()} stopped casting.`);
+    void this.run(stopCast(this.hass, this.player), {
+      label: `Stopping ${this.playerName()}`,
+      success: `${this.playerName()} stopped casting`,
+      failure: `${this.playerName()} did not stop casting`,
+    });
   }
 
-  private async run(action: Promise<unknown>, busyText: string, doneText: string): Promise<void> {
+  private async run(action: Promise<unknown>, text: { label: string; success: string; failure: string }): Promise<void> {
     this.busy = true;
-    this.message = busyText;
-    try {
-      await action;
-      this.message = doneText;
-    } catch (error) {
-      this.message = errorMessage(error);
-    } finally {
-      this.busy = false;
-    }
+    await track(this, text, action);
+    this.busy = false;
   }
 
   override render() {
@@ -163,19 +167,18 @@ export class CastDialog extends LitElement {
             </div>`;
           })}
         </div>
-        ${this.message ? html`<div class="message" role="status">${this.message}</div>` : nothing}
         ${view ? nothing : html`<div class="message">Open this card on a dashboard to cast it.</div>`}
         <div class="buttons">
           <button
             class="button"
-            ?disabled=${this.busy || !playerCasting}
+            ?disabled=${this.busy || this.loading || !playerCasting}
             @click=${() => this.stop()}
           >
             Stop casting
           </button>
           <button
             class="button primary"
-            ?disabled=${this.busy || !player || (!view && !playerCasting) || this.castChoice().cameras.length === 0}
+            ?disabled=${this.busy || this.loading || !player || (!view && !playerCasting) || this.castChoice().cameras.length === 0}
             @click=${() => this.cast()}
           >
             ${playerCasting ? "Update TV" : "Cast"}

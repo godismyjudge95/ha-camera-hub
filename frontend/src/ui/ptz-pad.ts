@@ -2,12 +2,26 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 
 import { type PtzInfo, type PtzMove, getPtzInfo, ptzCommand } from "../api/ptz";
 import type { HomeAssistant, HubCamera } from "../ha-types";
+import { type TrackOptions, track } from "../activity";
 import { tokens } from "../styles";
-import { errorMessage } from "../errors";
-import { logger } from "../log";
 import { defineElement } from "../define";
 
-const log = logger("ptz");
+type PtzAction = "move" | "zoom" | "preset" | "stop";
+
+// The toasts of each command. Arrows and zoom send one command at the
+// press and "stop" at the release.
+function commandText(action: PtzAction, argument: string): TrackOptions<unknown> {
+  switch (action) {
+    case "move":
+      return { label: "Moving the camera", failure: "The camera did not move" };
+    case "zoom":
+      return { label: "Zooming the camera", failure: "The camera did not zoom" };
+    case "preset":
+      return { label: `Going to ${argument}`, failure: `The camera did not go to ${argument}` };
+    case "stop":
+      return { label: "Stopping the camera", failure: "The camera did not stop" };
+  }
+}
 
 const ARROWS: Array<{ move: PtzMove; icon: string; label: string }> = [
   { move: "up", icon: "mdi:chevron-up", label: "Tilt up" },
@@ -24,24 +38,35 @@ export class PtzPad extends LitElement {
     camera: { attribute: false },
     info: { state: true },
     moving: { state: true },
+    pending: { state: true },
   };
 
   declare hass: HomeAssistant;
   declare camera: HubCamera;
   declare info: PtzInfo | undefined;
   declare moving: string | undefined;
+  // The buttons whose command Frigate has not answered yet, with the number
+  // of commands of each.
+  declare pending: ReadonlyMap<string, number>;
+
+  constructor() {
+    super();
+    this.pending = new Map();
+  }
 
   override willUpdate(changed: PropertyValues<this>): void {
     const previous = changed.get("camera") as HubCamera | undefined;
     if (changed.has("camera") && previous?.entity_id !== this.camera.entity_id) {
       this.info = undefined;
-      getPtzInfo(this.hass, this.camera.instance_id, this.camera.frigate_name).then(
-        (info) => (this.info = info),
-        (error) => {
-          log.warn(`The PTZ features of ${this.camera.frigate_name} did not load: ${errorMessage(error)}`);
-          this.info = { features: ["pt"], presets: [] };
-        },
-      );
+      const camera = this.camera;
+      void track(
+        this,
+        { label: "Reading the camera's controls", failure: "The zoom and the presets did not load" },
+        getPtzInfo(this.hass, camera.instance_id, camera.frigate_name),
+      ).then((info) => {
+        // Without the answer, pan and tilt still work.
+        if (camera === this.camera) this.info = info ?? { features: ["pt"], presets: [] };
+      });
     }
   }
 
@@ -54,7 +79,7 @@ export class PtzPad extends LitElement {
     event.stopPropagation();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     this.moving = `${action}-${argument}`;
-    this.send(action, argument);
+    this.send(action, argument, this.moving);
   }
 
   private stop(event?: Event): void {
@@ -65,8 +90,9 @@ export class PtzPad extends LitElement {
   }
 
   private holdButton(action: "move" | "zoom", argument: string, icon: string, label: string, extra = "") {
+    const key = `${action}-${argument}`;
     return html`<button
-      class="hold ${extra} ${this.moving === `${action}-${argument}` ? "pressed" : ""}"
+      class="hold ${extra} ${this.moving === key ? "pressed" : ""} ${this.pending.has(key) ? "busy" : ""}"
       aria-label=${label}
       @pointerdown=${(event: PointerEvent) => this.start(event, action, argument)}
       @pointerup=${(event: Event) => this.stop(event)}
@@ -80,13 +106,21 @@ export class PtzPad extends LitElement {
 
   private goToPreset(event: Event, preset: string): void {
     event.stopPropagation();
-    this.send("preset", preset);
+    this.send("preset", preset, `preset-${preset}`);
   }
 
-  private send(action: "move" | "zoom" | "preset" | "stop", argument = ""): void {
-    ptzCommand(this.hass, this.camera.entity_id, action, argument).catch((error) =>
-      log.error(`PTZ ${action} ${argument} on ${this.camera.frigate_name} failed: ${errorMessage(error)}`),
-    );
+  private send(action: PtzAction, argument = "", key?: string): void {
+    if (key) this.count(key, 1);
+    const command = ptzCommand(this.hass, this.camera.entity_id, action, argument);
+    void track(this, commandText(action, argument), command).then(() => key && this.count(key, -1));
+  }
+
+  private count(key: string, step: number): void {
+    const pending = new Map(this.pending);
+    const count = (pending.get(key) ?? 0) + step;
+    if (count > 0) pending.set(key, count);
+    else pending.delete(key);
+    this.pending = pending;
   }
 
   override render() {
@@ -100,7 +134,7 @@ export class PtzPad extends LitElement {
           ${ARROWS.map((arrow) => this.holdButton("move", arrow.move, arrow.icon, arrow.label, arrow.move))}
           ${home
             ? html`<button
-                class="home"
+                class="home ${this.pending.has(`preset-${home}`) ? "busy" : ""}"
                 aria-label="Go to the home position"
                 @click=${(event: Event) => this.goToPreset(event, home)}
               >
@@ -117,7 +151,7 @@ export class PtzPad extends LitElement {
         ${others.length
           ? html`<div class="presets">
               ${others.map(
-                (preset) => html`<button class="preset" @click=${(event: Event) => this.goToPreset(event, preset)}>
+                (preset) => html`<button class="preset ${this.pending.has(`preset-${preset}`) ? "busy" : ""}" @click=${(event: Event) => this.goToPreset(event, preset)}>
                   <ha-icon icon="mdi:crosshairs-gps"></ha-icon>
                   ${preset}
                 </button>`,
@@ -188,6 +222,15 @@ export class PtzPad extends LitElement {
       }
       .hold.pressed {
         background: var(--ch-accent);
+      }
+      /* Frigate has not answered the button's command yet. */
+      .busy ha-icon {
+        animation: ch-busy 0.7s ease-in-out infinite alternate;
+      }
+      @keyframes ch-busy {
+        to {
+          opacity: 0.35;
+        }
       }
       .up {
         top: 4px;
