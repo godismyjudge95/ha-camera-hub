@@ -10,11 +10,12 @@ notifications for Frigate's person alerts.
 - A large live view and a tile for every camera. A tap on a tile shows that
   camera in the large view.
 - Recent alerts with filters. A tap plays the clip in a large player.
-- Rewind: a vertical timeline of all the camera's recordings, with its alerts
+- Timeline: a vertical timeline of all the camera's recordings, with its alerts
   and detections marked. Scroll it to look for activity; scrolling does not
   change the video. Tap a time or a mark to play from there, and drag the red
   play line to scrub. The day buttons scroll to a day. On a tablet the
-  timeline replaces the tiles; the rewind button opens it.
+  timeline replaces the tiles; the timeline button (a clock) under the video
+  opens it, and "Close" above it shows the tiles again.
 - Live video plays the camera's main stream. If a device cannot decode it
   (for example an older tablet and a 2304x1296 stream), the card plays the
   camera's detect stream instead. Web views without MSE and WebRTC (for
@@ -35,17 +36,27 @@ notifications for Frigate's person alerts.
 - Pin cameras with the pin button on a tile or under the video. Two or more
   pinned cameras play together in a grid, each on its detect stream unless
   its cell is wider than 960 px. A tap on a cell shows that camera alone;
-  the "Pinned" tile shows the grid again. A new pin shows the pinned cameras
-  at once. Each device remembers its pins.
+  the "Pinned" tile shows the grid. A new pin does not open the grid: a pin
+  from a tile shows that camera, and a message says where the pinned
+  cameras show together. A pin while the grid shows adds a cell to it.
+  Each device remembers its pins.
 - The card returns to the pinned cameras (or, without pins, to its default
   camera) when nobody touches it.
 - Pauses of the notifications, per zone. On a tablet they open from the
   "Phone alerts" button next to the recent alerts.
 - Small buttons at the top right of the video: on a tablet, hide or show the
-  camera tiles and the recent alerts (each device remembers it); on every
-  device, "Expand" (the card covers Home Assistant's header and sidebar) and
-  "Fullscreen" (the card covers the whole screen; not on an iPhone). Escape
-  ends both.
+  camera tiles and the recent alerts (the button is blue while the part
+  shows; each device remembers it); on every device, "Full screen" at the
+  right end.
+- Full screen shows only the video of the camera (or the pinned grid) with
+  its controls: no tiles, no alerts, no Home Assistant header or sidebar.
+  The browser's fullscreen is used where it is available; on an iPhone and
+  in some web views the video covers the page instead. Escape, the exit
+  button at the same place, or the browser leaving fullscreen shows the
+  card again. Zoom, the controls and the messages work there too.
+- On a phone, turning it to landscape shows the video full screen, and
+  turning it back to portrait shows the card again. A full screen from the
+  button stays when the phone turns.
 - "Cast" (with a Google Cast device in Home Assistant's Cast integration):
   choose the TV, tick the cameras and mark one "Live", then "Cast" shows
   this dashboard view on the TV with only those cameras. A Chromecast plays

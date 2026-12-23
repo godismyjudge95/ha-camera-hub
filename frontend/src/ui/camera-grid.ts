@@ -30,8 +30,8 @@ export class CameraGrid extends LitElement {
   declare suspended: boolean;
   // The card uses the phone layout: the grid sits above the tabs.
   declare phone: boolean;
-  // The card covers the screen (expanded or fullscreen), so on a phone the
-  // grid starts higher and gets more height.
+  // The card shows only the video (see view-mode.ts), so the grid gets the
+  // height of the screen.
   declare wholeScreen: boolean;
   declare shape: GridShape | undefined;
 

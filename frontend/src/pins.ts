@@ -31,9 +31,12 @@ export function homeView(view: PinView, cameras: readonly HubCamera[], defaultCa
   return { ...view, gridOpen: false, selected: pinned[0]?.entity_id ?? defaultCamera };
 }
 
-// A new pin shows the pinned view at once, so the user sees what they
-// pinned, also when the idle return is off. Unpinning a camera of the grid
-// shows what stays pinned; unpinning the camera on screen keeps it there.
+// A new pin shows the camera that was pinned, so the user sees what they
+// pinned, but it never opens the grid: the view does not jump away from
+// what the user looks at, and the timeline stays open. The "Pinned" tile
+// opens the grid. An open grid gets the new camera as a cell. Unpinning a
+// camera of the grid shows what stays pinned; unpinning the camera on
+// screen keeps it there.
 export function togglePinView(
   view: PinView,
   entityId: string,
@@ -41,5 +44,6 @@ export function togglePinView(
   defaultCamera?: string,
 ): PinView {
   const next = { ...view, pinned: togglePin(view.pinned, entityId) };
-  return next.pinned.includes(entityId) || view.gridOpen ? homeView(next, cameras, defaultCamera) : next;
+  if (next.pinned.includes(entityId)) return view.gridOpen ? next : { ...next, selected: entityId };
+  return view.gridOpen ? homeView(next, cameras, defaultCamera) : next;
 }

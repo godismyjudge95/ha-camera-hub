@@ -75,18 +75,33 @@ export class PtzPad extends LitElement {
     if (this.moving) this.stop();
   }
 
+  // The move or zoom command of the press that is held: true when it
+  // worked.
+  private press?: Promise<boolean>;
+
   private start(event: PointerEvent, action: "move" | "zoom", argument: string): void {
     event.stopPropagation();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     this.moving = `${action}-${argument}`;
-    this.send(action, argument, this.moving);
+    this.press = this.send(action, argument, this.moving);
   }
 
+  // One press shows at most one failure: when the move failed, the camera
+  // did not move, and a failed stop adds no second toast.
   private stop(event?: Event): void {
     event?.stopPropagation();
     if (!this.moving) return;
     this.moving = undefined;
-    this.send("stop");
+    const moved = this.press ?? Promise.resolve(true);
+    this.press = undefined;
+    const command = ptzCommand(this.hass, this.camera.entity_id, "stop");
+    void track(this, commandText("stop", ""), async () => {
+      try {
+        await command;
+      } catch (error) {
+        if (await moved) throw error;
+      }
+    });
   }
 
   private holdButton(action: "move" | "zoom", argument: string, icon: string, label: string, extra = "") {
@@ -106,13 +121,17 @@ export class PtzPad extends LitElement {
 
   private goToPreset(event: Event, preset: string): void {
     event.stopPropagation();
-    this.send("preset", preset, `preset-${preset}`);
+    void this.send("preset", preset, `preset-${preset}`);
   }
 
-  private send(action: PtzAction, argument = "", key?: string): void {
+  // Gives true when the command worked.
+  private send(action: PtzAction, argument = "", key?: string): Promise<boolean> {
     if (key) this.count(key, 1);
-    const command = ptzCommand(this.hass, this.camera.entity_id, action, argument);
-    void track(this, commandText(action, argument), command).then(() => key && this.count(key, -1));
+    const command = ptzCommand(this.hass, this.camera.entity_id, action, argument).then(() => true);
+    return track(this, commandText(action, argument), command).then((done) => {
+      if (key) this.count(key, -1);
+      return done === true;
+    });
   }
 
   private count(key: string, step: number): void {

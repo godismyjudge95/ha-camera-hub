@@ -25,7 +25,7 @@ export type ControlAction =
         | "talk-start"
         | "talk-stop"
         | "ptz"
-        | "rewind"
+        | "timeline"
         | "live"
         | "pin"
         | "snapshot"
@@ -61,6 +61,7 @@ export class PlayerControls extends LitElement {
     rate: { attribute: false },
     talk: { attribute: false },
     rewinding: { attribute: false },
+    timeline: { attribute: false },
     ptz: { attribute: false },
     ptzOpen: { attribute: false },
     pinned: { attribute: false },
@@ -81,8 +82,11 @@ export class PlayerControls extends LitElement {
   declare clockStart: number | undefined;
   declare rate: number;
   declare talk: TalkState | undefined;
-  // The rewind timeline is open.
+  // The timeline is open.
   declare rewinding: boolean;
+  // The bar has the button that opens the timeline. A phone has a tab for
+  // it, and the video view has no timeline.
+  declare timeline: boolean;
   // The camera has pan and tilt, and whether its pad is open.
   declare ptz: boolean;
   declare ptzOpen: boolean;
@@ -107,6 +111,7 @@ export class PlayerControls extends LitElement {
     this.duration = 0;
     this.rate = 1;
     this.rewinding = false;
+    this.timeline = false;
     this.ptz = false;
     this.ptzOpen = false;
     this.pinned = false;
@@ -121,6 +126,16 @@ export class PlayerControls extends LitElement {
       this.pinned ? "Unpin this camera" : "Pin this camera",
       { action: "pin" },
       `pin ${this.pinned ? "on" : ""}`,
+    );
+  }
+
+  private timelineButton() {
+    if (!this.timeline) return nothing;
+    return this.button(
+      "mdi:history",
+      this.rewinding ? "Close timeline" : "Timeline",
+      { action: "timeline" },
+      this.rewinding ? "on" : "",
     );
   }
 
@@ -196,7 +211,7 @@ export class PlayerControls extends LitElement {
           `extra ${this.recording ? "recording" : ""}`,
         )}
         ${this.pinButton()}
-        ${this.button("mdi:history", this.rewinding ? "Close timeline" : "Rewind", { action: "rewind" }, this.rewinding ? "on" : "")}
+        ${this.timelineButton()}
       </div>
     `;
   }
@@ -246,14 +261,7 @@ export class PlayerControls extends LitElement {
         ${this.canSaveClip
           ? this.button("mdi:download", "Save the clip", { action: "save-clip" }, this.saveOpen ? "on" : "")
           : nothing}
-        ${this.mode === "playback"
-          ? this.button(
-              "mdi:history",
-              this.rewinding ? "Close timeline" : "Timeline",
-              { action: "rewind" },
-              `timeline-toggle ${this.rewinding ? "on" : ""}`,
-            )
-          : nothing}
+        ${this.mode === "playback" ? this.timelineButton() : nothing}
         ${this.mode === "playback" ? this.pinButton() : nothing}
         ${this.mode === "playback"
           ? html`<button
@@ -355,8 +363,8 @@ export class PlayerControls extends LitElement {
         accent-color: var(--ch-accent);
         cursor: pointer;
       }
-      /* A phone: the seek bar gets its own row, and the buttons that the seek
-         bar and the open timeline make unneeded are left out. */
+      /* A phone: the seek bar gets its own row, and the skip buttons, which
+         the seek bar makes unneeded, are left out. */
       @container (max-width: 560px) {
         .bar {
           flex-wrap: wrap;
@@ -369,8 +377,7 @@ export class PlayerControls extends LitElement {
           height: 32px;
           margin: 0;
         }
-        .skip,
-        .timeline-toggle {
+        .skip {
           display: none;
         }
         .bar {

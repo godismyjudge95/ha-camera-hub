@@ -68,6 +68,7 @@ export class MainView extends LitElement {
     camera: { attribute: false },
     snapshotRefresh: { attribute: false },
     timelineOpen: { attribute: false },
+    timelineButton: { attribute: false },
     pinned: { attribute: false },
     statuses: { state: true },
     shown: { state: true },
@@ -94,8 +95,10 @@ export class MainView extends LitElement {
   // The tiles use the same value, so the snapshot comes from the browser
   // cache and shows at once while the stream connects.
   declare snapshotRefresh: number;
-  // The card shows the timeline; the rewind button shows it as on.
+  // The card shows the timeline; the timeline button shows it as on.
   declare timelineOpen: boolean;
+  // The controls have a button that opens the timeline (see PlayerControls).
+  declare timelineButton: boolean;
   // The camera is pinned; the view shows it and toggles it.
   declare pinned: boolean;
   // One status per live video element.
@@ -139,6 +142,7 @@ export class MainView extends LitElement {
   constructor() {
     super();
     this.timelineOpen = false;
+    this.timelineButton = false;
     this.statuses = [{ state: "connecting" }, { state: "connecting" }];
     this.shown = 0;
     this.vodState = "loading";
@@ -459,7 +463,7 @@ export class MainView extends LitElement {
         this.rate = control.rate;
         if (video) video.playbackRate = control.rate;
         break;
-      case "rewind":
+      case "timeline":
         this.dispatchEvent(new CustomEvent("timeline-toggle", { bubbles: true, composed: true }));
         break;
       case "live":
@@ -690,7 +694,7 @@ export class MainView extends LitElement {
                   ${this.zoom.scale.toFixed(1)}×<ha-icon icon="mdi:close"></ha-icon>
                 </button>`
               : nothing}
-            <!-- The card's buttons for the layout (show cameras, expand). -->
+            <!-- The card's buttons for the layout (show cameras, full screen). -->
             <slot name="actions"></slot>
           </div>
         </div>
@@ -713,6 +717,7 @@ export class MainView extends LitElement {
             .clockStart=${this.playback?.windowStart}
             .rate=${this.rate}
             .rewinding=${this.timelineOpen}
+            .timeline=${this.timelineButton}
             .talk=${live ? this.talkState() : undefined}
             .ptz=${live && (camera?.ptz ?? false)}
             .ptzOpen=${this.ptzOpen}

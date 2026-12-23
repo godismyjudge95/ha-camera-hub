@@ -31,6 +31,7 @@ import "./ui/pause-bar";
 import "./ui/tile-rail";
 import "./ui/vertical-timeline";
 import { type ViewAction, viewButtons } from "./ui/view-actions";
+import { NORMAL, PHONE_MAX_WIDTH, type Screen, type ViewMode, videoMode, viewModeAfterTurn } from "./view-mode";
 import { startDoorbellNavigator } from "./doorbell-navigator";
 import { errorMessage } from "./errors";
 import { trackHeaderHeight } from "./ha-header";
@@ -46,8 +47,6 @@ const log = logger("card");
 declare const __CARD_VERSION__: string;
 
 const SNAPSHOT_REFRESH_MS = 10_000;
-// Below this width the card uses the phone layout.
-const PHONE_MAX_WIDTH = 700;
 
 type PhoneTab = "cameras" | "alerts" | "timeline" | "pause";
 // An always-on screen keeps its picture still for hours. Moving the layout by
@@ -83,6 +82,10 @@ function reloadForNewVersion(version: string): boolean {
   return true;
 }
 
+function currentScreen(): Screen {
+  return { width: window.innerWidth, height: window.innerHeight, touch: matchMedia("(pointer: coarse)").matches };
+}
+
 export class CameraHubCard extends LitElement {
   static override properties = {
     hass: { attribute: false },
@@ -100,8 +103,7 @@ export class CameraHubCard extends LitElement {
     gridOpen: { state: true },
     railCollapsed: { state: true },
     alertsCollapsed: { state: true },
-    expanded: { state: true },
-    fullscreen: { state: true },
+    view: { state: true },
     pausesOpen: { state: true },
     castChoice: { state: true },
     castLoading: { state: true },
@@ -121,11 +123,8 @@ export class CameraHubCard extends LitElement {
   // Tablet: the recent alerts are hidden, so the video gets more height.
   // Each device remembers it.
   declare alertsCollapsed: boolean;
-  // The card covers Home Assistant's header and sidebar, in the browser's
-  // top layer.
-  declare expanded: boolean;
-  // The card is the browser's fullscreen element.
-  declare fullscreen: boolean;
+  // The card in its dashboard, or only the video over the whole screen.
+  declare view: ViewMode;
   // Tablet: the panel to pause phone notifications is open.
   declare pausesOpen: boolean;
   // The Cast dialog is open, with these cameras chosen. The card keeps the
@@ -176,8 +175,7 @@ export class CameraHubCard extends LitElement {
     this.gridOpen = false;
     this.railCollapsed = readFlag(RAIL_COLLAPSED_KEY);
     this.alertsCollapsed = readFlag(ALERTS_COLLAPSED_KEY);
-    this.expanded = false;
-    this.fullscreen = false;
+    this.view = NORMAL;
     this.pausesOpen = false;
     this.snapshotRefresh = Date.now();
     this.reviewsRevision = 0;
@@ -210,10 +208,8 @@ export class CameraHubCard extends LitElement {
     this.addEventListener("timeline-prepare", (event) => {
       this.mainView()?.prefetchRecording((event as CustomEvent<number>).detail);
     });
-    this.addEventListener("timeline-toggle", () => {
-      if (this.phone) this.tab = this.tab === "timeline" ? "cameras" : "timeline";
-      else this.timelineOpen = !this.timelineOpen;
-    });
+    // A phone opens the timeline with its tab.
+    this.addEventListener("timeline-toggle", () => (this.timelineOpen = !this.timelineOpen));
     this.addEventListener("playback-position", (event) => {
       this.playbackPosition = (event as CustomEvent<number | null>).detail;
     });
@@ -242,20 +238,39 @@ export class CameraHubCard extends LitElement {
     if (!document.hidden) this.refreshSnapshots();
   };
 
-  // Escape leaves the expanded view, unless a dialog of the card is open
-  // (it closes that first). The browser ends fullscreen by itself.
+  // Escape leaves the video view, unless a dialog of the card is open (it
+  // closes that first). The browser ends its own fullscreen by itself.
   private readonly onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && this.expanded && !this.openClip && !this.pausesOpen && !this.castChoice) {
-      this.setExpanded(false);
+    if (
+      event.key === "Escape" &&
+      this.view.mode === "video" &&
+      this.view.surface === "overlay" &&
+      !this.openClip &&
+      !this.pausesOpen &&
+      !this.castChoice
+    ) {
+      this.setView(NORMAL);
     }
   };
 
+  // The browser left fullscreen (Escape, its own button, a swipe): the card
+  // shows normally again.
   private readonly onFullscreenChange = () => {
-    this.fullscreen = this.surface !== null && this.shadowRoot?.fullscreenElement === this.surface;
+    const fullscreen = this.surface !== null && this.shadowRoot?.fullscreenElement === this.surface;
+    if (!fullscreen && this.view.mode === "video" && this.view.surface === "native") this.setView(NORMAL);
+  };
+
+  private screen = currentScreen();
+
+  private readonly onWindowResize = () => {
+    const screen = currentScreen();
+    const next = viewModeAfterTurn(this.screen, screen, this.view);
+    this.screen = screen;
+    if (next !== this.view && this.load.state === "ready") this.setView(next);
   };
 
   // Everything the card shows, also its dialogs and the doorbell screen, so
-  // they stay visible when this element is expanded or fullscreen.
+  // they stay visible in the video view.
   private get surface(): HTMLElement | null {
     return this.renderRoot.querySelector<HTMLElement>(".surface");
   }
@@ -269,6 +284,8 @@ export class CameraHubCard extends LitElement {
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     document.addEventListener("keydown", this.onKeyDown);
     document.addEventListener("fullscreenchange", this.onFullscreenChange);
+    window.addEventListener("resize", this.onWindowResize);
+    this.screen = currentScreen();
     if (this.surface) this.resizeObserver.observe(this.surface);
     this.stopHeaderTracking = trackHeaderHeight(this);
     this.refreshSnapshots();
@@ -284,10 +301,11 @@ export class CameraHubCard extends LitElement {
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     document.removeEventListener("keydown", this.onKeyDown);
     document.removeEventListener("fullscreenchange", this.onFullscreenChange);
+    window.removeEventListener("resize", this.onWindowResize);
     // A removed popover closes; without the attribute the card shows
     // again when it comes back.
     this.surface?.removeAttribute("popover");
-    this.expanded = false;
+    this.view = NORMAL;
     clearInterval(this.snapshotTimer);
     clearInterval(this.shiftTimer);
     this.resizeObserver.disconnect();
@@ -424,6 +442,11 @@ export class CameraHubCard extends LitElement {
     );
     writeList(PINNED_KEY, view.pinned);
     this.showView(view);
+    // The view stays, so say where the pinned cameras show together.
+    const count = pinnedCameras(view.pinned, this.load.config.cameras).length;
+    if (view.pinned.includes(entityId) && count > 1 && !view.gridOpen) {
+      this.activities.start("Pinning").succeed(`${count} cameras pinned. "Pinned" shows them together.`);
+    }
   }
 
   private pinView(): PinView {
@@ -444,8 +467,7 @@ export class CameraHubCard extends LitElement {
   override render() {
     const classes = [
       "surface",
-      this.expanded ? "expanded" : "",
-      this.expanded || this.fullscreen ? "whole-screen" : "",
+      this.view.mode === "video" ? `video ${this.view.surface}` : "",
       this.receiver ? "receiver" : "",
     ];
     return html`<div class=${classes.join(" ")}>
@@ -479,7 +501,8 @@ export class CameraHubCard extends LitElement {
     const main = cameras.find((camera) => camera.entity_id === this.selected);
     const pinned = this.pinnedCameras();
     // The timeline is of one camera, so it shows that camera instead.
-    const timelineShown = this.phone ? this.tab === "timeline" : this.timelineOpen;
+    const video = this.view.mode === "video";
+    const timelineShown = !video && (this.phone ? this.tab === "timeline" : this.timelineOpen);
     const gridShown = this.gridOpen && pinned.length > 1 && !timelineShown;
     const alerting = new Set(
       this.reviewStore.reviews
@@ -493,8 +516,8 @@ export class CameraHubCard extends LitElement {
           .cameras=${pinned}
           .snapshotRefresh=${this.snapshotRefresh}
           .suspended=${ringing}
-          .phone=${this.phone}
-          .wholeScreen=${this.expanded || this.fullscreen}
+          .phone=${this.phone && !video}
+          .wholeScreen=${video}
           >${actions}</camera-hub-camera-grid
         >`
       : html`<camera-hub-main-view
@@ -502,6 +525,7 @@ export class CameraHubCard extends LitElement {
           .camera=${main}
           .snapshotRefresh=${this.snapshotRefresh}
           .timelineOpen=${timelineShown}
+          .timelineButton=${!this.phone && !video}
           .pinned=${main !== undefined && this.pinned.includes(main.entity_id)}
           .suspended=${ringing}
           >${actions}</camera-hub-main-view
@@ -605,38 +629,36 @@ export class CameraHubCard extends LitElement {
     writeFlag(ALERTS_COLLAPSED_KEY, collapsed);
   }
 
-  // The top layer (a manual popover) is above Home Assistant's header and
-  // sidebar whatever its containers do: a fixed position alone would stay
-  // inside an ancestor with a transform or containment. The popover
-  // attribute is only set while expanded, because a closed popover is not
-  // shown at all. Browsers without popovers (Chrome before 114) get the
-  // fixed position only.
-  private setExpanded(expanded: boolean): void {
+  // Shows the card as `next` says. The overlay is the browser's top layer (a
+  // manual popover), which is above Home Assistant's header and sidebar
+  // whatever its containers do: a fixed position alone would stay inside an
+  // ancestor with a transform or containment. The popover attribute is only
+  // set while the overlay shows, because a closed popover is not shown at
+  // all. Browsers without popovers (Chrome before 114) get the fixed
+  // position only. The request for fullscreen must run in the tap's task;
+  // when the browser refuses it, the overlay shows instead.
+  private setView(next: ViewMode): void {
     const surface = this.surface;
     if (!surface) return;
-    if (expanded && typeof surface.showPopover === "function") {
+    const overlay = next.mode === "video" && next.surface === "overlay";
+    if (overlay && !surface.hasAttribute("popover") && typeof surface.showPopover === "function") {
       surface.popover = "manual";
       surface.showPopover();
-    } else if (!expanded && surface.hasAttribute("popover")) {
+    } else if (!overlay && surface.hasAttribute("popover")) {
       surface.hidePopover();
       surface.removeAttribute("popover");
     }
-    this.expanded = expanded;
-  }
-
-  // An open popover cannot become fullscreen, so the expanded view ends
-  // first.
-  private toggleFullscreen(): void {
-    const surface = this.surface;
-    if (!surface) return;
-    if (this.fullscreen) {
-      void document.exitFullscreen();
-      return;
+    const native = next.mode === "video" && next.surface === "native";
+    const fullscreen = this.shadowRoot?.fullscreenElement === surface;
+    if (native && !fullscreen) {
+      surface.requestFullscreen().catch((error: unknown) => {
+        log.warn(`The browser refused fullscreen; the card covers the page instead: ${errorMessage(error)}`);
+        if (this.view === next) this.setView({ ...next, surface: "overlay" });
+      });
+    } else if (!native && fullscreen) {
+      document.exitFullscreen().catch(() => undefined);
     }
-    this.setExpanded(false);
-    void track(this, { label: "Going fullscreen", failure: "The card could not go fullscreen" }, () =>
-      surface.requestFullscreen(),
-    );
+    this.view = next;
   }
 
   private castingPlayers(): string[] {
@@ -667,28 +689,26 @@ export class CameraHubCard extends LitElement {
     if (action === "cast") void this.openCast();
     else if (action === "cameras") this.setRailCollapsed(!this.railCollapsed);
     else if (action === "alerts") this.setAlertsCollapsed(!this.alertsCollapsed);
-    else if (action === "expand") this.setExpanded(!this.expanded);
-    else this.toggleFullscreen();
+    else this.setView(this.view.mode === "video" ? NORMAL : videoMode("button", document.fullscreenEnabled));
   }
 
   private viewActions(alerting: boolean) {
     const buttons = viewButtons({
       phone: this.phone,
+      video: this.view.mode === "video",
       timelineOpen: this.timelineOpen,
       camerasHidden: this.railCollapsed,
       alertsHidden: this.alertsCollapsed,
       alerting,
-      expanded: this.expanded,
-      fullscreen: this.fullscreen,
-      fullscreenEnabled: document.fullscreenEnabled,
       castEnabled: this.load.state === "ready" && this.load.config.cast_targets.length > 0,
       casting: this.castingPlayers().length > 0,
     });
     return html`<div slot="actions" class="view-actions">
       ${buttons.map(
         (button) => html`<button
-          class="view-action"
+          class="view-action ${button.pressed ? "on" : ""}"
           aria-label=${button.label}
+          aria-pressed=${button.pressed === undefined ? nothing : String(button.pressed)}
           title=${button.label}
           @click=${(event: Event) => {
             event.stopPropagation();
@@ -709,14 +729,18 @@ export class CameraHubCard extends LitElement {
     pause: TemplateResult,
     main: HubCamera | undefined,
   ) {
-    const collapsed = this.railCollapsed && !this.timelineOpen;
+    // The video view keeps this layout without its other parts, so the main
+    // view stays the same element and its video plays on.
+    const video = this.view.mode === "video";
+    const collapsed = video || (this.railCollapsed && !this.timelineOpen);
+    const alertsCollapsed = video || this.alertsCollapsed;
     let side: TemplateResult | typeof nothing = nothing;
-    if (this.timelineOpen) {
+    if (this.timelineOpen && !video) {
       side = html`<div class="side">
         <div class="side-head">
           <span>Timeline · ${main?.name ?? ""}</span>
           <button class="pill-button" @click=${() => (this.timelineOpen = false)}>
-            <ha-icon icon="mdi:view-grid-outline"></ha-icon>Cameras
+            <ha-icon icon="mdi:close"></ha-icon>Close
           </button>
         </div>
         ${timeline}
@@ -724,10 +748,10 @@ export class CameraHubCard extends LitElement {
     } else if (!collapsed) {
       side = html`<div class="side">${tiles}</div>`;
     }
-    const clips = this.alertsCollapsed ? nothing : alerts;
+    const clips = alertsCollapsed ? nothing : alerts;
     return html`
       <div
-        class="layout ${collapsed ? "collapsed" : ""} ${this.alertsCollapsed ? "alerts-collapsed" : ""}"
+        class="layout ${collapsed ? "collapsed" : ""} ${alertsCollapsed ? "alerts-collapsed" : ""}"
         style="translate: ${this.shift[0]}px ${this.shift[1]}px"
       >
         ${mainView} ${side} ${clips}
@@ -759,6 +783,9 @@ export class CameraHubCard extends LitElement {
     const { zones, paused: pausedZones } = this.notifyZones();
     const paused = pausedZones.length > 0;
     const notifyZones = zones.length > 0;
+    // The video view keeps this layout without the tabs, so the main view
+    // stays the same element and its video plays on.
+    const video = this.view.mode === "video";
     const tabs: Array<{ id: PhoneTab; label: string; dot?: string }> = [
       { id: "cameras", label: "Cameras" },
       { id: "alerts", label: "Alerts", dot: alerting ? "red" : undefined },
@@ -769,7 +796,9 @@ export class CameraHubCard extends LitElement {
       <div class="phone">
         <div class="sticky">
           ${mainView}
-          <div class="tabs" role="tablist">
+          ${video
+            ? nothing
+            : html`<div class="tabs" role="tablist">
             ${tabs.map(
               (tab) => html`<button
                 role="tab"
@@ -780,17 +809,19 @@ export class CameraHubCard extends LitElement {
                 ${tab.label}${tab.dot ? html`<span class="tab-dot ${tab.dot}"></span>` : nothing}
               </button>`,
             )}
-          </div>
+              </div>`}
         </div>
-        <div class="panel">
-          ${this.tab === "alerts"
-            ? alerts
-            : this.tab === "timeline"
-              ? timeline
-              : this.tab === "pause" && notifyZones
-                ? pause
-                : tiles}
-        </div>
+        ${video
+          ? nothing
+          : html`<div class="panel">
+              ${this.tab === "alerts"
+                ? alerts
+                : this.tab === "timeline"
+                  ? timeline
+                  : this.tab === "pause" && notifyZones
+                    ? pause
+                    : tiles}
+            </div>`}
       </div>
     `;
   }
@@ -811,13 +842,30 @@ export class CameraHubCard extends LitElement {
         padding: var(--ch-gap);
         color: var(--ch-text);
       }
-      /* Expanded or fullscreen: the card fills the screen and scrolls by
-         itself; no header covers it. */
-      .surface.whole-screen {
+      /* The video view: only the main view, as large as the screen allows,
+         in the middle of a black screen. No header covers it. */
+      .surface.video {
         --ch-header: env(safe-area-inset-top, 0px);
         box-sizing: border-box;
-        overflow: auto;
+        display: grid;
+        align-content: center;
+        overflow: hidden;
+        padding: 0;
         border-radius: 0;
+        background: #000;
+      }
+      .surface.video .layout {
+        --ch-main-max-height: 100dvh;
+      }
+      .surface.video camera-hub-main-view,
+      .surface.video camera-hub-camera-grid {
+        --ch-radius-main: 0px;
+      }
+      .surface.video .sticky {
+        position: static;
+        margin: 0;
+        padding: 0;
+        background: none;
       }
       /* On a TV (Home Assistant Cast) the cameras fill the screen. Nothing
          around the video clips, contains or moves it (see tv-live.ts). */
@@ -827,7 +875,7 @@ export class CameraHubCard extends LitElement {
         border-radius: 0;
         background: #000;
       }
-      .surface.expanded {
+      .surface.overlay {
         position: fixed;
         /* Over Home Assistant's header and sidebar where the top layer is
            missing. */
@@ -860,6 +908,10 @@ export class CameraHubCard extends LitElement {
         -webkit-backdrop-filter: blur(8px);
         backdrop-filter: blur(8px);
         --mdc-icon-size: 20px;
+      }
+      /* A toggle that is on: the part of the layout shows. */
+      .view-action.on {
+        background: rgba(76, 141, 255, 0.55);
       }
       .view-action .tab-dot {
         position: absolute;

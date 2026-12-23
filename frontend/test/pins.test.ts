@@ -33,10 +33,21 @@ test("pinning a camera that is not on screen shows it", () => {
   expect(togglePinView(onScreen("camera.a"), "camera.b", cameras, "camera.a")).toEqual(onScreen("camera.b", ["camera.b"]));
 });
 
-test("a second pin shows the grid and keeps the camera for the timeline", () => {
-  expect(togglePinView(onScreen("camera.c", ["camera.a"]), "camera.b", cameras)).toEqual(
-    onScreen("camera.c", ["camera.a", "camera.b"], true),
+test("a second pin of the camera on screen keeps the view; the grid does not open", () => {
+  expect(togglePinView(onScreen("camera.b", ["camera.a"]), "camera.b", cameras)).toEqual(
+    onScreen("camera.b", ["camera.a", "camera.b"]),
   );
+});
+
+test("a second pin from a tile shows that camera alone, not the grid", () => {
+  expect(togglePinView(onScreen("camera.c", ["camera.a"]), "camera.b", cameras)).toEqual(
+    onScreen("camera.b", ["camera.a", "camera.b"]),
+  );
+});
+
+test("a pin while the grid shows adds a cell to the grid", () => {
+  const grid = onScreen("camera.a", ["camera.a", "camera.b"], true);
+  expect(togglePinView(grid, "camera.c", cameras)).toEqual(onScreen("camera.a", ["camera.a", "camera.b", "camera.c"], true));
 });
 
 test("unpinning a grid camera shows what stays pinned, not the unpinned camera", () => {
