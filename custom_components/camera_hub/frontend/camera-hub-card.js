@@ -825,20 +825,22 @@ var De=globalThis,Oe=De.ShadowRoot&&(De.ShadyCSS===void 0||De.ShadyCSS.nativeSha
         ${this.paused?this.button("mdi:play","Play",{action:"play"}):this.button("mdi:pause","Pause",{action:"pause"})}
         ${this.button("mdi:rewind-10","Back 10 seconds",{action:"skip",seconds:-10},"skip")}
         ${this.button("mdi:fast-forward-10","Forward 10 seconds",{action:"skip",seconds:10},"skip")}
-        <span class="time">${this.timeLabel(e)}</span>
-        <input
-          class="seek"
-          type="range"
-          min="0"
-          max=${Math.max(this.duration,0.1)}
-          step="0.1"
-          .value=${String(e)}
-          aria-label="Position"
-          @click=${(t)=>t.stopPropagation()}
-          @input=${(t)=>this.dragging=Number(t.target.value)}
-          @change=${(t)=>{let i=Number(t.target.value);this.dragging=void 0,this.send({action:"seek",seconds:i})}}
-        />
-        ${this.mode==="clip"?o`<span class="time">${this.timeLabel(this.duration)}</span>`:d}
+        <div class="position">
+          <span class="time">${this.timeLabel(e)}</span>
+          <input
+            class="seek"
+            type="range"
+            min="0"
+            max=${Math.max(this.duration,0.1)}
+            step="0.1"
+            .value=${String(e)}
+            aria-label="Position"
+            @click=${(t)=>t.stopPropagation()}
+            @input=${(t)=>this.dragging=Number(t.target.value)}
+            @change=${(t)=>{let i=Number(t.target.value);this.dragging=void 0,this.send({action:"seek",seconds:i})}}
+          />
+          ${this.mode==="clip"?o`<span class="time">${this.timeLabel(this.duration)}</span>`:d}
+        </div>
         <button
           class="control rate"
           aria-label="Playback speed"
@@ -940,6 +942,14 @@ var De=globalThis,Oe=De.ShadowRoot&&(De.ShadyCSS===void 0||De.ShadyCSS.nativeSha
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
         white-space: nowrap;
       }
+      /* The time and the seek bar. */
+      .position {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
       .seek {
         flex: 1;
         min-width: 80px;
@@ -948,17 +958,20 @@ var De=globalThis,Oe=De.ShadowRoot&&(De.ShadyCSS===void 0||De.ShadyCSS.nativeSha
         accent-color: var(--ch-accent);
         cursor: pointer;
       }
-      /* A phone: the seek bar gets its own row, and the skip buttons, which
-         the seek bar makes unneeded, are left out. */
+      /* A phone: the time and the seek bar get their own row, so the
+         buttons fit in one row, and the skip buttons, which the seek bar
+         makes unneeded, are left out. */
       @container (max-width: 560px) {
         .bar {
           flex-wrap: wrap;
           row-gap: 0;
           padding: 6px 8px;
         }
-        .seek {
+        .position {
           order: -1;
           flex: 1 0 100%;
+        }
+        .seek {
           height: 32px;
           margin: 0;
         }
@@ -2560,14 +2573,16 @@ var De=globalThis,Oe=De.ShadowRoot&&(De.ShadyCSS===void 0||De.ShadyCSS.nativeSha
         padding-right: 6px;
       }
       /* The play line. Its grab area is taller than the line and stops the
-         drag from scrolling the timeline. */
+         drag from scrolling the timeline. The grab area is under the clip
+         handles, so they stay draggable where they meet the play line; the
+         line and its pill are above the handles and the clip's range, so
+         they stay readable on the range's edge. */
       .playhead {
         position: absolute;
         left: 0;
         right: 0;
         height: 40px;
         margin-top: -20px;
-        z-index: 2;
         cursor: grab;
         touch-action: none;
       }
@@ -2580,8 +2595,10 @@ var De=globalThis,Oe=De.ShadowRoot&&(De.ShadyCSS===void 0||De.ShadyCSS.nativeSha
         right: 0;
         top: 19px;
         height: 2px;
+        z-index: 4;
         background: var(--ch-red);
         box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+        pointer-events: none;
       }
       .pill {
         position: absolute;
@@ -2591,6 +2608,7 @@ var De=globalThis,Oe=De.ShadowRoot&&(De.ShadyCSS===void 0||De.ShadyCSS.nativeSha
         align-items: center;
         gap: 2px;
         padding: 4px 10px 4px 4px;
+        z-index: 4;
         border-radius: 999px;
         background: var(--ch-red);
         color: #fff;
@@ -2598,7 +2616,10 @@ var De=globalThis,Oe=De.ShadowRoot&&(De.ShadyCSS===void 0||De.ShadyCSS.nativeSha
         font-weight: 700;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+        /* The ring keeps the pill apart from the amber edge of the clip. */
+        box-shadow:
+          0 0 0 2px var(--ch-surface),
+          0 2px 8px rgba(0, 0, 0, 0.4);
         --mdc-icon-size: 18px;
       }
       .playhead.dragging .pill {

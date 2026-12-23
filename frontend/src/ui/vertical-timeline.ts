@@ -760,14 +760,16 @@ export class VerticalTimeline extends LitElement {
         padding-right: 6px;
       }
       /* The play line. Its grab area is taller than the line and stops the
-         drag from scrolling the timeline. */
+         drag from scrolling the timeline. The grab area is under the clip
+         handles, so they stay draggable where they meet the play line; the
+         line and its pill are above the handles and the clip's range, so
+         they stay readable on the range's edge. */
       .playhead {
         position: absolute;
         left: 0;
         right: 0;
         height: 40px;
         margin-top: -20px;
-        z-index: 2;
         cursor: grab;
         touch-action: none;
       }
@@ -780,8 +782,10 @@ export class VerticalTimeline extends LitElement {
         right: 0;
         top: 19px;
         height: 2px;
+        z-index: 4;
         background: var(--ch-red);
         box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+        pointer-events: none;
       }
       .pill {
         position: absolute;
@@ -791,6 +795,7 @@ export class VerticalTimeline extends LitElement {
         align-items: center;
         gap: 2px;
         padding: 4px 10px 4px 4px;
+        z-index: 4;
         border-radius: 999px;
         background: var(--ch-red);
         color: #fff;
@@ -798,7 +803,10 @@ export class VerticalTimeline extends LitElement {
         font-weight: 700;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+        /* The ring keeps the pill apart from the amber edge of the clip. */
+        box-shadow:
+          0 0 0 2px var(--ch-surface),
+          0 2px 8px rgba(0, 0, 0, 0.4);
         --mdc-icon-size: 18px;
       }
       .playhead.dragging .pill {

@@ -248,24 +248,26 @@ export class PlayerControls extends LitElement {
           : this.button("mdi:pause", "Pause", { action: "pause" })}
         ${this.button("mdi:rewind-10", "Back 10 seconds", { action: "skip", seconds: -10 }, "skip")}
         ${this.button("mdi:fast-forward-10", "Forward 10 seconds", { action: "skip", seconds: 10 }, "skip")}
-        <span class="time">${this.timeLabel(shown)}</span>
-        <input
-          class="seek"
-          type="range"
-          min="0"
-          max=${Math.max(this.duration, 0.1)}
-          step="0.1"
-          .value=${String(shown)}
-          aria-label="Position"
-          @click=${(event: Event) => event.stopPropagation()}
-          @input=${(event: Event) => (this.dragging = Number((event.target as HTMLInputElement).value))}
-          @change=${(event: Event) => {
-            const seconds = Number((event.target as HTMLInputElement).value);
-            this.dragging = undefined;
-            this.send({ action: "seek", seconds });
-          }}
-        />
-        ${this.mode === "clip" ? html`<span class="time">${this.timeLabel(this.duration)}</span>` : nothing}
+        <div class="position">
+          <span class="time">${this.timeLabel(shown)}</span>
+          <input
+            class="seek"
+            type="range"
+            min="0"
+            max=${Math.max(this.duration, 0.1)}
+            step="0.1"
+            .value=${String(shown)}
+            aria-label="Position"
+            @click=${(event: Event) => event.stopPropagation()}
+            @input=${(event: Event) => (this.dragging = Number((event.target as HTMLInputElement).value))}
+            @change=${(event: Event) => {
+              const seconds = Number((event.target as HTMLInputElement).value);
+              this.dragging = undefined;
+              this.send({ action: "seek", seconds });
+            }}
+          />
+          ${this.mode === "clip" ? html`<span class="time">${this.timeLabel(this.duration)}</span>` : nothing}
+        </div>
         <button
           class="control rate"
           aria-label="Playback speed"
@@ -387,6 +389,14 @@ export class PlayerControls extends LitElement {
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
         white-space: nowrap;
       }
+      /* The time and the seek bar. */
+      .position {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
       .seek {
         flex: 1;
         min-width: 80px;
@@ -395,17 +405,20 @@ export class PlayerControls extends LitElement {
         accent-color: var(--ch-accent);
         cursor: pointer;
       }
-      /* A phone: the seek bar gets its own row, and the skip buttons, which
-         the seek bar makes unneeded, are left out. */
+      /* A phone: the time and the seek bar get their own row, so the
+         buttons fit in one row, and the skip buttons, which the seek bar
+         makes unneeded, are left out. */
       @container (max-width: 560px) {
         .bar {
           flex-wrap: wrap;
           row-gap: 0;
           padding: 6px 8px;
         }
-        .seek {
+        .position {
           order: -1;
           flex: 1 0 100%;
+        }
+        .seek {
           height: 32px;
           margin: 0;
         }
