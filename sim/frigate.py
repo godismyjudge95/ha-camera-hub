@@ -190,17 +190,45 @@ class FakeFrigate:
         ]
         return json.dumps(found[:limit])
 
+    def gap(self) -> tuple[float, float] | None:
+        """The local hour without recording, from the gap setting."""
+        hours = int(self.settings.get("recording_gap_hours_ago") or 0)
+        if hours <= 0:
+            return None
+        local = time.localtime(time.time() - hours * 3600)
+        start = time.mktime((*local[:4], 0, 0, *local[6:]))
+        return start, start + 3600
+
+    async def recordings_get(self, camera: str, after: float, before: float) -> str:
+        """Frigate's recording segments that overlap `after` to `before`."""
+        gap = self.gap()
+        latest = time.time() - 5
+        segments = []
+        start = after - after % SEGMENT_SECONDS
+        while start < min(before, latest):
+            end = min(start + SEGMENT_SECONDS, latest)
+            if not gap or end <= gap[0] or start >= gap[1]:
+                segments.append({"start_time": start, "end_time": end, "camera": camera})
+            start += SEGMENT_SECONDS
+        return json.dumps(segments)
+
     async def recordings_summary(self, camera: str, timezone: str) -> str:
+        gap = self.gap()
         now = time.localtime()
         days = []
         for back in range(DAYS):
             day = time.localtime(time.time() - back * 86_400)
             last = now.tm_hour if back == 0 else 23
+            hours = [h for h in range(last + 1)]
+            if gap:
+                missing = time.localtime(gap[0])
+                if time.strftime("%Y-%m-%d", missing) == time.strftime("%Y-%m-%d", day):
+                    hours.remove(missing.tm_hour)
             days.append(
                 {
                     "day": time.strftime("%Y-%m-%d", day),
                     "events": 0,
-                    "hours": [{"hour": str(h)} for h in range(last + 1)],
+                    "hours": [{"hour": str(h)} for h in hours],
                 }
             )
         return json.dumps(days)
@@ -249,6 +277,10 @@ class FakeFrigate:
         Frigate does, it copies the video without a new encode, so the cut
         starts at a keyframe (each second in the fake footage)."""
         await self.vod_delay()
+        gap = self.gap()
+        if gap and gap[0] <= start and end <= gap[1]:
+            body = b'{"success": false, "message": "No recordings found"}'
+            return Media(body, "application/json", 404)
         loop_seconds = LOOP_SEGMENTS * SEGMENT_SECONDS
         process = await asyncio.create_subprocess_exec(
             "ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -368,6 +400,14 @@ class RealFrigate:
             if message.get(key) is not None:
                 params[key] = str(message[key])
         return (await self._get(f"{self.http}/api/review", params)).body.decode()
+
+    async def recordings_get(self, camera: str, after: float, before: float) -> str:
+        return (
+            await self._get(
+                f"{self.http}/api/{quote(camera)}/recordings",
+                {"after": str(int(after)), "before": str(int(before))},
+            )
+        ).body.decode()
 
     async def recordings_summary(self, camera: str, timezone: str) -> str:
         return (

@@ -312,6 +312,12 @@ function panel(): void {
   undecodable.placeholder = "regex, e.g. ^(?!.*_sub$)";
   undecodable.onchange = () => void control({ settings: { undecodable_streams: undecodable.value } });
   row("Undecodable streams", undecodable);
+  const gap = document.createElement("input");
+  gap.type = "number";
+  gap.min = "0";
+  gap.placeholder = "0";
+  gap.onchange = () => void control({ settings: { recording_gap_hours_ago: Number(gap.value) || 0 } });
+  row("No recording in the hour, hours ago", gap);
   row(
     "Faults",
     button("Drop streams", () => control({ action: "drop_streams" })),

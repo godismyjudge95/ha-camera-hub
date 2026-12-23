@@ -68,6 +68,9 @@ SETTINGS: dict[str, Any] = {
     # "domain.service" for a service call) that fail, to test the card's
     # error feedback: for example "frigate.ptz|camera_hub.pause_zone".
     "failing_ha_calls": "",
+    # The fake Frigate has no recording in the local hour that started this
+    # many hours ago (0: no gap), to test clips of time without recording.
+    "recording_gap_hours_ago": 0,
 }
 
 
@@ -318,6 +321,10 @@ class HaClient:
             return None
         if kind == "frigate/reviews/get":
             return await frigate.get_reviews(message)
+        if kind == "frigate/recordings/get":
+            return await frigate.recordings_get(
+                message["camera"], message.get("after", 0), message.get("before", time.time())
+            )
         if kind == "frigate/recordings/summary":
             return await frigate.recordings_summary(
                 message["camera"], message.get("timezone", "utc")
