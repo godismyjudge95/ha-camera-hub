@@ -266,6 +266,23 @@ class FakeFrigate:
     async def still(self, camera: str) -> Media:
         return Media((FOOTAGE / camera / "still.jpg").read_bytes(), "image/jpeg")
 
+    async def recording_still(self, camera: str, at: float, height: int) -> Media:
+        """The recording's frame at `at` (epoch seconds), as Frigate's
+        /api/<camera>/recordings/<time>/snapshot.jpg makes it."""
+        await asyncio.sleep(self.settings["frigate_still_ms"] / 1000)
+        loop_seconds = LOOP_SEGMENTS * SEGMENT_SECONDS
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{at % loop_seconds:.3f}", "-i", str(FOOTAGE / camera / "main.mp4"),
+            "-frames:v", "1", "-vf", f"scale=-2:{max(90, min(height, 2160))}",
+            "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1",
+            stdout=subprocess.PIPE,
+        )  # fmt: skip
+        data, _ = await process.communicate()
+        if process.returncode or not data:
+            return Media(b"", "text/plain", 404)
+        return Media(data, "image/jpeg")
+
     async def thumbnail(self, path: str) -> Media:
         # review/thumb-<camera>-<id>.jpg
         name = path.rsplit("/", 1)[-1].removeprefix("thumb-")
@@ -369,6 +386,11 @@ class RealFrigate:
 
     async def still(self, camera: str) -> Media:
         return await self._get(f"{self.http}/api/{camera}/latest.jpg")
+
+    async def recording_still(self, camera: str, at: float, height: int) -> Media:
+        return await self._get(
+            f"{self.http}/api/{camera}/recordings/{at:.3f}/snapshot.jpg", {"height": str(height)}
+        )
 
     async def thumbnail(self, path: str) -> Media:
         return await self._get(f"{self.http}/clips/{path}")

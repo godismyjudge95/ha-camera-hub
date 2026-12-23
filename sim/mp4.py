@@ -60,3 +60,13 @@ def first_decode_time(segment: bytes) -> int:
             version = segment[offset + 8]
             return struct.unpack_from(">Q" if version else ">I", segment, offset + 12)[0]
     raise ValueError("No tfdt box in the segment")
+
+
+def with_unknown_profile(init: bytes) -> bytes:
+    """The init segment with an H.264 profile no browser plays (0xFF) in its
+    avcC box, so the codec string the card checks is unsupported."""
+    data = bytearray(init)
+    at = data.find(b"avcC") - 4
+    if at >= 0:
+        data[at + 9] = 0xFF
+    return bytes(data)

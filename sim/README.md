@@ -47,7 +47,10 @@ to make the footage again after a change.
 The "Simulator" button opens the control panel. It sets latency, bandwidth,
 failed requests, dropped streams, the delay of Frigate's recording server
 (about 1.4 s for each request, as on the real server), and streams that the
-browser cannot decode. It also rings the doorbell and starts or ends an alert.
+browser cannot decode. A camera whose main stream cannot be decoded has
+recordings the browser cannot play either, as on the wall tablet. The stills
+of recordings (Camera Hub's `recording_still` proxy) are cut from the
+footage with ffmpeg. It also rings the doorbell and starts or ends an alert.
 The profiles (Wired, Good Wi-Fi, Tablet Wi-Fi, Weak Wi-Fi, Mobile data) set
 several values together. Scripts use `POST /sim/control` and `window.sim`.
 

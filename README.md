@@ -12,8 +12,14 @@ notifications for Frigate's person alerts.
 - Recent alerts with filters. A tap plays the clip in a large player.
 - Timeline: a vertical timeline of all the camera's recordings, with its alerts
   and detections marked. Scroll it to look for activity; scrolling does not
-  change the video. Tap a time or a mark to play from there, and drag the red
-  play line to scrub. The day buttons scroll to a day. On a tablet the
+  change the video. Tap a time or a mark to play from there: the play line
+  moves to that time at once, and a still of the recording at that time
+  shows with "Loading" and the time until the video plays. Drag the red play
+  line to see stills along the way; the video plays from where you let go.
+  On a device that cannot decode the recordings (for example an older
+  tablet and 2304x1296 recordings), the still stays with a message, and a
+  tap on another time shows its still, so the recordings can be browsed as
+  pictures. The day buttons scroll to a day. On a tablet the
   timeline replaces the tiles; the timeline button (a clock) under the video
   opens it, and "Close" above it shows the tiles again.
 - Live video plays the camera's main stream. If a device cannot decode it
@@ -206,7 +212,10 @@ integration's proxy in Home Assistant, so it also works away from home.
   downloads that are no longer needed. Frigate takes more than a second for
   each recording request, so a touch on an alert or on the timeline starts
   the downloads before the player asks for them, the next touch stops them,
-  and recent downloads stay in memory for a minute.
+  and recent downloads stay in memory for a minute. The still of a time comes
+  from Frigate's recording snapshot through Camera Hub's own proxy
+  (`/api/camera_hub/recording_still/...`), as the Frigate integration has no
+  proxy for it.
 - **Streams a device cannot decode:** after two decode failures of a stream,
   the device plays the camera's detect stream and remembers that for 7 days,
   so it does not try the main stream again at each start.

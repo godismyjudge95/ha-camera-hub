@@ -25,7 +25,7 @@ import "./ui/cast-screen";
 import "./ui/clip-modal";
 import "./ui/clips-strip";
 import "./ui/doorbell-overlay";
-import type { MainView } from "./ui/main-view";
+import type { MainView, PlaybackPosition } from "./ui/main-view";
 import "./ui/main-view";
 import "./ui/pause-bar";
 import "./ui/tile-rail";
@@ -149,8 +149,8 @@ export class CameraHubCard extends LitElement {
   declare tab: PhoneTab;
   // On a tablet the timeline replaces the camera tiles while it is open.
   declare timelineOpen: boolean;
-  // The time the main view plays, or null when it is live.
-  declare playbackPosition: number | null;
+  // The time the main view shows and how far it is, or null when it is live.
+  declare playbackPosition: PlaybackPosition;
 
   private cardConfig: CardConfig = { type: "custom:camera-hub-card" };
   // The card runs on a TV in Home Assistant Cast: it shows the cast cameras
@@ -211,7 +211,7 @@ export class CameraHubCard extends LitElement {
     // A phone opens the timeline with its tab.
     this.addEventListener("timeline-toggle", () => (this.timelineOpen = !this.timelineOpen));
     this.addEventListener("playback-position", (event) => {
-      this.playbackPosition = (event as CustomEvent<number | null>).detail;
+      this.playbackPosition = (event as CustomEvent<PlaybackPosition>).detail;
     });
     this.addEventListener("timeline-seek", (event) => {
       const time = (event as CustomEvent<number | null>).detail;

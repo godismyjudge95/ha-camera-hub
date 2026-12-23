@@ -1,13 +1,14 @@
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 
 import { signedUrls } from "../api/signed-urls";
-import { isCameraOffline, snapshotUrl } from "../api/snapshot";
+import { isCameraOffline, recordingStillPath, snapshotUrl } from "../api/snapshot";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { LivePlayer, type PlayerStatus } from "../player/live-player";
 import { Talk, type TalkUpdate, talkUnavailableReason } from "../player/talk";
 import { prefetchRecording } from "../player/vod-cache";
-import { VodPlayer, type VodState } from "../player/vod-player";
+import { VodPlayer, type VodFailure, type VodState } from "../player/vod-player";
 import { recordingPlaylistPath } from "../reviews";
+import { type Seek, chosen, failed, frameShown, previewing, showsStill, stalled, videoAt } from "../seek";
 import { spinnerStyles, tokens } from "../styles";
 import type { ControlAction, TalkState } from "./player-controls";
 import { playVideo } from "./player-controls";
@@ -55,6 +56,17 @@ interface Playback {
   windowEnd: number;
 }
 
+// A still of the recording, shown over the video until it plays.
+interface Still {
+  camera: string;
+  time: number;
+  url: string;
+}
+
+// What the main view reports to the card for the timeline: the recording's
+// time and how far it is, or null for live.
+export type PlaybackPosition = Pick<Seek, "time" | "phase"> | null;
+
 // The large view of one camera: live, or rewound into its recording.
 //
 // A camera change shows the camera's latest still at once, from the same
@@ -62,6 +74,23 @@ interface Playback {
 // a second, hidden video element. When it plays, that element comes to the
 // front and the still fades out. The previous camera never shows under the
 // new camera's name, and the view never goes black.
+function clockTime(time: number, seconds: boolean): string {
+  return new Date(time * 1000).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(seconds ? { second: "2-digit" } : {}),
+  });
+}
+
+// The video has data at `seconds`.
+function isBuffered(video: HTMLVideoElement, seconds: number): boolean {
+  const ranges = video.buffered;
+  for (let i = 0; i < ranges.length; i++) {
+    if (seconds >= ranges.start(i) && seconds < ranges.end(i) - 0.5) return true;
+  }
+  return false;
+}
+
 export class MainView extends LitElement {
   static override properties = {
     hass: { attribute: false },
@@ -73,11 +102,10 @@ export class MainView extends LitElement {
     statuses: { state: true },
     shown: { state: true },
     playback: { state: true },
-    vodState: { state: true },
-    vodMessage: { state: true },
+    seek: { state: true },
+    still: { state: true },
     muted: { state: true },
     paused: { state: true },
-    position: { state: true },
     duration: { state: true },
     rate: { state: true },
     controlsVisible: { state: true },
@@ -106,11 +134,12 @@ export class MainView extends LitElement {
   // The live video element on screen.
   declare shown: 0 | 1;
   declare playback: Playback | undefined;
-  declare vodState: VodState;
-  declare vodMessage: string | undefined;
+  // The recording's time on screen, or while the user drags the timeline's
+  // play line (also over live). Undefined when live.
+  declare seek: Seek | undefined;
+  declare still: Still | undefined;
   declare muted: boolean;
   declare paused: boolean;
-  declare position: number;
   declare duration: number;
   declare rate: number;
   declare controlsVisible: boolean;
@@ -138,6 +167,13 @@ export class MainView extends LitElement {
   private hideTimer?: ReturnType<typeof setTimeout>;
   private zoomPan?: ZoomPan;
   private recordTimer?: ReturnType<typeof setInterval>;
+  // Cameras whose recordings this device could not decode, and why. Their
+  // recordings show as stills; the video is not downloaded again.
+  private readonly undecodable = new Map<string, string>();
+  // The still to load after the one that loads now: a drag asks for many,
+  // and only the latest counts.
+  private stillLoading = false;
+  private stillWanted?: number;
   // Downloads started by a touch on the timeline, stopped by the next one.
   private prefetch?: AbortController;
 
@@ -147,10 +183,8 @@ export class MainView extends LitElement {
     this.timelineButton = false;
     this.statuses = [{ state: "connecting" }, { state: "connecting" }];
     this.shown = 0;
-    this.vodState = "loading";
     this.muted = true;
     this.paused = false;
-    this.position = 0;
     this.duration = 0;
     this.rate = 1;
     this.controlsVisible = false;
@@ -212,9 +246,16 @@ export class MainView extends LitElement {
     );
     const vod = this.vodVideo!;
     vod.addEventListener("timeupdate", () => {
-      this.position = vod.currentTime;
-      if (this.playback) this.reportPosition(this.playback.windowStart + vod.currentTime);
+      if (this.seek && this.playback) this.setSeek(videoAt(this.seek, this.playback.windowStart + vod.currentTime));
     });
+    // The first frame at the chosen time ends the loading; a stall or a
+    // seek waits again.
+    for (const type of ["loadeddata", "canplay", "seeked", "playing"]) {
+      vod.addEventListener(type, () => this.onVideoFrame());
+    }
+    for (const type of ["waiting", "seeking"]) {
+      vod.addEventListener(type, () => this.seek && this.setSeek(stalled(this.seek)));
+    }
     vod.addEventListener("durationchange", () => (this.duration = vod.duration || 0));
     vod.addEventListener("play", () => (this.paused = false));
     vod.addEventListener("pause", () => (this.paused = true));
@@ -323,7 +364,10 @@ export class MainView extends LitElement {
 
   // --- Rewind -----------------------------------------------------------------
 
-  // Plays the recording from `time` (epoch seconds).
+  // Plays the recording from `time` (epoch seconds). The time shows at once,
+  // with a still of the recording at that time, while the video loads. A
+  // time in the loaded recording seeks in it; the downloads for a time
+  // chosen before move to the new one.
   private rewindTo(time: number): void {
     const camera = this.camera;
     const video = this.vodVideo;
@@ -335,31 +379,105 @@ export class MainView extends LitElement {
     }
     const { windowStart, path } = this.window(camera, time);
     const windowEnd = Math.floor(Math.min(latest, windowStart + PLAYBACK_WINDOW_SECONDS));
+    const inWindow =
+      this.vod !== undefined && this.playback?.windowStart === windowStart && time < this.playback.windowEnd - 5;
     this.stopLive();
-    this.closeVod();
     if (!this.playback) this.zoomPan?.reset();
+    const undecodable = this.undecodable.get(camera.entity_id);
+    this.setSeek(chosen(time, undecodable));
+    // A time already in the video's buffer shows in a moment, without a still.
+    if (!inWindow || !isBuffered(video, time - windowStart)) this.showStill(time);
+    if (inWindow && this.vod) {
+      this.vod.seek(time - windowStart);
+      return;
+    }
+    this.closeVod();
     this.playback = { windowStart, windowEnd };
-    this.position = time - windowStart;
     this.duration = windowEnd - windowStart;
+    // This device cannot decode the camera's recordings: the stills show
+    // them, and the video is not downloaded for nothing.
+    if (undecodable) return;
     video.playbackRate = this.rate;
-    const vod = new VodPlayer(video, (state, failure) => {
-      this.vodState = state;
-      this.vodMessage = failure?.message;
-    });
+    const vod = new VodPlayer(video, (state, failure) => this.onVodState(vod, state, failure));
     this.vod = vod;
     signedUrls.get(this.hass, path).then(
       (url) => {
-        if (this.vod === vod) void vod.load(url, time - windowStart);
+        if (this.vod === vod) void vod.load(url, (this.seek?.time ?? time) - windowStart);
       },
       (error) => {
-        this.vodState = "error";
-        this.vodMessage = errorMessage(error);
-        log.error(`Home Assistant did not sign the recording link: ${this.vodMessage}`, { path });
+        if (this.vod !== vod) return;
+        const message = errorMessage(error);
+        if (this.seek) this.setSeek(failed(this.seek, message, false));
+        log.error(`Home Assistant did not sign the recording link: ${message}`, { path });
       },
     );
   }
 
-  // The fixed recording window that holds `time`, and its playlist path.
+  private onVodState(vod: VodPlayer, state: VodState, failure?: VodFailure): void {
+    if (this.vod !== vod || !this.seek) return;
+    if (state === "ready") {
+      this.onVideoFrame();
+    } else if (state === "error" && failure) {
+      if (failure.undecodable && this.camera) {
+        this.undecodable.set(this.camera.entity_id, failure.message);
+        this.prefetch?.abort();
+      }
+      this.setSeek(failed(this.seek, failure.message, failure.undecodable));
+      this.showStill(this.seek.time);
+      this.closeVod();
+    }
+  }
+
+  // The video may show a frame now.
+  private onVideoFrame(): void {
+    const video = this.vodVideo;
+    if (!this.seek || !this.playback || !this.vod || !video) return;
+    if (video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+    this.setSeek(frameShown(this.seek, this.playback.windowStart + video.currentTime));
+  }
+
+  private setSeek(seek: Seek | undefined): void {
+    if (seek === this.seek) return;
+    this.seek = seek;
+    this.reportPosition(seek ? { time: seek.time, phase: seek.phase } : null);
+  }
+
+  // Shows the still of `time`. One loads at a time; while it loads, only the
+  // latest time asked for waits.
+  private showStill(time: number): void {
+    this.stillWanted = Math.round(time);
+    if (!this.stillLoading) this.loadStill();
+  }
+
+  private loadStill(): void {
+    const camera = this.camera;
+    const time = this.stillWanted;
+    this.stillWanted = undefined;
+    if (!camera || time === undefined) return;
+    if (this.still?.camera === camera.entity_id && this.still.time === time) return;
+    this.stillLoading = true;
+    const frame = this.frame;
+    // As tall as the frame on screen, in steps, so the browser's cache
+    // serves the same time again.
+    const pixels = (frame?.clientHeight ?? 540) * (window.devicePixelRatio || 1);
+    const height = Math.min(1080, Math.max(180, Math.ceil(pixels / 180) * 180));
+    const path = recordingStillPath(camera.instance_id, camera.frigate_name, time, height);
+    signedUrls.get(this.hass, path).then(
+      (url) => {
+        if (this.camera?.entity_id !== camera.entity_id) return this.stillDone();
+        // The <img> reports its load, and then the next still loads.
+        this.still = { camera: camera.entity_id, time, url };
+      },
+      () => this.stillDone(),
+    );
+  }
+
+  private stillDone(): void {
+    this.stillLoading = false;
+    if (this.stillWanted !== undefined) this.loadStill();
+  }
+
+  // The window of the recording that holds `time`, and its playlist path.
   private window(camera: HubCamera, time: number): { windowStart: number; path: string } {
     const windowStart = Math.floor(time / PLAYBACK_WINDOW_SECONDS) * PLAYBACK_WINDOW_SECONDS;
     const path = recordingPlaylistPath(
@@ -376,6 +494,7 @@ export class MainView extends LitElement {
   prefetchRecording(time: number): void {
     const camera = this.camera;
     if (!camera || time >= Date.now() / 1000 - RECORDING_DELAY_SECONDS - 5) return;
+    if (this.undecodable.has(camera.entity_id)) return;
     if (this.playback && time >= this.playback.windowStart && time < this.playback.windowEnd) return;
     this.prefetch?.abort();
     const prefetch = new AbortController();
@@ -390,30 +509,22 @@ export class MainView extends LitElement {
 
   // Plays the camera's recording from `time` (epoch seconds).
   playRecording(time: number): void {
-    if (!this.seekInWindow(time)) this.rewindTo(time);
+    this.rewindTo(time);
   }
 
-  // Shows `time` while the user drags the timeline's play line. It only
-  // seeks inside the loaded recording; a time outside it waits for the
-  // drag to end.
+  // Shows the still of `time` while the user drags the timeline's play
+  // line. The video stays where it is until the drag ends.
   previewRecording(time: number): void {
-    this.seekInWindow(time);
+    if (!this.camera) return;
+    this.setSeek(previewing(time));
+    this.showStill(time);
   }
 
-  private seekInWindow(time: number): boolean {
-    const playback = this.playback;
-    const video = this.vodVideo;
-    if (!playback || !video || this.vodState !== "ready") return false;
-    if (time < playback.windowStart || time > playback.windowEnd - 5) return false;
-    video.currentTime = time - playback.windowStart;
-    return true;
-  }
-
-  // Tells the card which time plays, or null for live, so the timeline can
+  // Tells the card which time shows, or null for live, so the timeline can
   // follow it.
-  private reportPosition(time: number | null): void {
+  private reportPosition(position: PlaybackPosition): void {
     this.dispatchEvent(
-      new CustomEvent("playback-position", { detail: time, bubbles: true, composed: true }),
+      new CustomEvent("playback-position", { detail: position, bubbles: true, composed: true }),
     );
   }
 
@@ -429,7 +540,7 @@ export class MainView extends LitElement {
     this.savePanelOpen = false;
     if (this.playback) this.zoomPan?.reset();
     this.playback = undefined;
-    this.reportPosition(null);
+    this.setSeek(undefined);
     this.rate = 1;
     this.startLive();
   }
@@ -459,10 +570,10 @@ export class MainView extends LitElement {
         video?.pause();
         break;
       case "seek":
-        if (video) video.currentTime = control.seconds;
+        if (this.playback) this.rewindTo(this.playback.windowStart + control.seconds);
         break;
       case "skip":
-        if (video) video.currentTime = Math.max(0, video.currentTime + control.seconds);
+        if (this.seek) this.rewindTo(this.seek.time + control.seconds);
         break;
       case "rate":
         this.rate = control.rate;
@@ -514,7 +625,7 @@ export class MainView extends LitElement {
 
   // The time the view shows: the playback time, or now when live.
   private shownTime(): number {
-    return this.playback ? this.playback.windowStart + this.position : Date.now() / 1000;
+    return this.playback && this.seek ? this.seek.time : Date.now() / 1000;
   }
 
   private async saveStill(): Promise<void> {
@@ -545,7 +656,7 @@ export class MainView extends LitElement {
   private saveFromPosition(seconds: number): void {
     const playback = this.playback;
     if (!playback) return;
-    const start = playback.windowStart + this.position;
+    const start = this.shownTime();
     const end = Math.min(start + seconds, Date.now() / 1000 - RECORDING_DELAY_SECONDS);
     this.savePanelOpen = false;
     void this.saveClip(start, end);
@@ -642,25 +753,22 @@ export class MainView extends LitElement {
     const camera = this.camera;
     const status = this.statuses[this.target];
     const live = !this.playback;
-    const playing = live ? status.state === "playing" : this.vodState === "ready";
+    const seek = this.seek;
+    const playing = live ? status.state === "playing" : seek?.phase === "playing" || seek?.phase === "waiting";
     const offline = camera ? isCameraOffline(this.hass, camera.entity_id) : false;
     const snapshot =
       camera && !offline && live
         ? snapshotUrl(this.hass, camera.entity_id, this.snapshotRefresh)
         : undefined;
-    const clock = this.playback
-      ? new Date((this.playback.windowStart + this.position) * 1000).toLocaleTimeString([], {
-          hour: "numeric",
-          minute: "2-digit",
-        })
-      : undefined;
+    const clock = seek ? clockTime(seek.time, false) : undefined;
     const message = offline
       ? "This camera is offline."
-      : live && status.state === "retrying"
-        ? `${status.reason}. Trying again in ${status.inSeconds} s.`
-        : !live && this.vodState === "error"
-          ? this.vodMessage
+      : seek?.message
+        ? seek.message
+        : live && status.state === "retrying"
+          ? `${status.reason}. Trying again in ${status.inSeconds} s.`
           : undefined;
+    const still = this.still && this.still.camera === camera?.entity_id ? this.still : undefined;
     const showChrome =
       this.controlsVisible ||
       this.timelineOpen ||
@@ -676,13 +784,23 @@ export class MainView extends LitElement {
           <video class="live ${live && this.shown === 0 ? "on" : ""}" muted playsinline autoplay></video>
           <video class="live ${live && this.shown === 1 ? "on" : ""}" muted playsinline autoplay></video>
           <video class="vod ${live ? "" : "on"}" muted playsinline></video>
+          ${still
+            ? html`<img
+                class="still ${showsStill(seek) ? "on" : ""}"
+                src=${still.url}
+                alt=""
+                draggable="false"
+                @load=${() => this.stillDone()}
+                @error=${() => this.stillDone()}
+              />`
+            : nothing}
           ${snapshot
             ? html`<img class="snapshot ${playing ? "faded" : ""}" src=${snapshot} alt="" draggable="false" />`
             : nothing}
         </div>
         <div class="shade top"></div>
         <div class="overlay top">
-          ${live
+          ${!seek
             ? html`<span class="badge ${playing ? "live" : ""}">
                 <span class=${!playing && !offline && snapshot ? "badge-spinner" : "dot"}></span>${playing
                   ? "Live"
@@ -709,7 +827,11 @@ export class MainView extends LitElement {
         ${live && this.ptzOpen && camera?.ptz
           ? html`<camera-hub-ptz-pad class="ptz" .hass=${this.hass} .camera=${camera}></camera-hub-ptz-pad>`
           : nothing}
-        ${!playing && !offline && !message && !snapshot ? html`<div class="spinner"></div>` : nothing}
+        ${seek?.phase === "loading"
+          ? html`<div class="seek-status"><span class="badge-spinner"></span>Loading ${clockTime(seek.time, true)}</div>`
+          : seek?.phase === "waiting" || (live && !seek && !playing && !offline && !message && !snapshot)
+            ? html`<div class="spinner"></div>`
+            : nothing}
       </div>
         <div class="chrome ${showChrome ? "visible" : ""}" @control=${this.onControl}>
           <div class="shade bottom"></div>
@@ -717,7 +839,7 @@ export class MainView extends LitElement {
             .mode=${live ? "live" : "playback"}
             .paused=${this.paused}
             .muted=${this.muted}
-            .position=${this.position}
+            .position=${seek && this.playback ? seek.time - this.playback.windowStart : 0}
             .duration=${this.duration}
             .clockStart=${this.playback?.windowStart}
             .rate=${this.rate}
@@ -764,6 +886,7 @@ export class MainView extends LitElement {
         will-change: transform;
       }
       video,
+      .still,
       .snapshot {
         position: absolute;
         inset: 0;
@@ -790,6 +913,36 @@ export class MainView extends LitElement {
       }
       .snapshot.faded {
         opacity: 0;
+      }
+      /* The still of the chosen time covers the video until it plays. It
+         comes in after a short delay, so a seek in the buffer, which shows
+         at once, does not flash it. */
+      .still {
+        object-fit: fill;
+        background: #000;
+        opacity: 0;
+        transition: opacity ${FADE_MS}ms ease;
+      }
+      .still.on {
+        opacity: 1;
+        transition-delay: 150ms;
+      }
+      .seek-status {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 16px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.6);
+        font-size: 15px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        pointer-events: none;
       }
       .shade {
         position: absolute;

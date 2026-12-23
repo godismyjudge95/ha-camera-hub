@@ -33,6 +33,7 @@ from urllib.parse import quote
 import aiohttp
 from aiohttp import web
 from frigate import FakeFrigate, Media, RealFrigate
+import mp4
 
 LOG = logging.getLogger("sim")
 STATIC = Path(__file__).parent / "static"
@@ -55,8 +56,13 @@ SETTINGS: dict[str, Any] = {
     # Time the fake Frigate takes for each recording request, as the real
     # one does (about 1.4 s, measured).
     "frigate_vod_ms": 1400,
+    # Time the fake Frigate takes for a still of a recording (it decodes a
+    # frame with ffmpeg). An estimate, not measured on the real server.
+    "frigate_still_ms": 400,
     # Streams (regular expression on the go2rtc name) whose codec the
     # browser is told is unsupported, so the card must use the fallback.
+    # Recordings of a camera whose main stream matches are unsupported too,
+    # as all recordings are on the wall tablet.
     "undecodable_streams": "",
     # Home Assistant calls (regular expression on the message type, or on
     # "domain.service" for a service call) that fail, to test the card's
@@ -509,7 +515,24 @@ async def media_start() -> None:
 @routes.get("/api/frigate/{instance}/vod/{path:.+}")
 async def vod(request: web.Request) -> web.StreamResponse:
     await media_start()
-    return await send(request, await sim_of(request).frigate.vod(request.match_info["path"]))
+    path = request.match_info["path"]
+    media = await sim_of(request).frigate.vod(path)
+    if path.endswith("/init.mp4") and undecodable(path.split("/", 1)[0]):
+        # The browser does not play the codec the init segment names, as
+        # the wall tablet does not play the cameras' recordings.
+        media = Media(mp4.with_unknown_profile(media.body), media.content_type, media.status)
+    return await send(request, media)
+
+
+@routes.get("/api/camera_hub/recording_still/{instance}/{camera}/{time}/{height}.jpg")
+async def recording_still(request: web.Request) -> web.StreamResponse:
+    """Camera Hub's proxy of Frigate's still of a recording."""
+    await media_start()
+    info = request.match_info
+    media = await sim_of(request).frigate.recording_still(
+        info["camera"], float(info["time"]), int(info["height"])
+    )
+    return await send(request, media, cache=True)
 
 
 @routes.get("/api/frigate/{instance}/clips/{path:.+}")

@@ -3,6 +3,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { cachedDayReviews, cachedRecordingsSummary } from "../recordings-cache";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { type Review, reviewLabel } from "../reviews";
+import type { PlaybackPosition } from "./main-view";
 import { tokens } from "../styles";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
@@ -63,8 +64,9 @@ export class VerticalTimeline extends LitElement {
 
   declare hass: HomeAssistant;
   declare camera: HubCamera;
-  // The time playing, or null when the camera is live.
-  declare position: number | null;
+  // The time the main view shows and how far it is, or null when the
+  // camera is live.
+  declare position: PlaybackPosition;
   declare days: RecordingDay[];
   // Reviews by local day, loaded as days come into view.
   declare reviews: Map<string, Review[]>;
@@ -90,6 +92,8 @@ export class VerticalTimeline extends LitElement {
   private browsing = false;
   private ignoreScroll = false;
   private lastScrub = 0;
+  // Sends the last position of a drag that paused inside the interval.
+  private scrubTimer?: ReturnType<typeof setTimeout>;
   private clockTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
@@ -261,7 +265,7 @@ export class VerticalTimeline extends LitElement {
   private follow(): void {
     const viewport = this.viewport;
     if (!viewport || this.browsing || this.dragTime !== null) return;
-    const line = this.y(this.position ?? this.now);
+    const line = this.y(this.position?.time ?? this.now);
     const top = viewport.scrollTop;
     const bottom = top + viewport.clientHeight;
     if (line >= top + EDGE && line <= bottom - EDGE) return;
@@ -330,16 +334,23 @@ export class VerticalTimeline extends LitElement {
     const box = viewport.getBoundingClientRect();
     if (event.clientY < box.top + EDGE) viewport.scrollTop -= EDGE_STEP;
     else if (event.clientY > box.bottom - EDGE) viewport.scrollTop += EDGE_STEP;
-    const time = this.timeAtY(this.contentY(event));
-    this.dragTime = time;
-    if (Date.now() - this.lastScrub < SCRUB_INTERVAL_MS) return;
+    this.dragTime = this.timeAtY(this.contentY(event));
+    clearTimeout(this.scrubTimer);
+    const wait = this.lastScrub + SCRUB_INTERVAL_MS - Date.now();
+    if (wait > 0) this.scrubTimer = setTimeout(() => this.scrub(), wait);
+    else this.scrub();
+  }
+
+  private scrub(): void {
+    if (this.dragTime === null) return;
     this.lastScrub = Date.now();
-    this.dispatchEvent(new CustomEvent("timeline-scrub", { detail: time, bubbles: true, composed: true }));
+    this.dispatchEvent(new CustomEvent("timeline-scrub", { detail: this.dragTime, bubbles: true, composed: true }));
   }
 
   private onDragEnd(): void {
     const time = this.dragTime;
     if (time === null) return;
+    clearTimeout(this.scrubTimer);
     this.dragTime = null;
     this.seek(time);
   }
@@ -389,7 +400,8 @@ export class VerticalTimeline extends LitElement {
     const visibleOldest = timeAt(scale, to);
     const y = (time: number) => this.y(time);
     const height = y(this.oldest) + 600;
-    const shown = this.dragTime ?? this.position;
+    const shown = this.dragTime ?? this.position?.time ?? null;
+    const loading = this.dragTime === null && this.position?.phase === "loading";
     const live = shown === null;
     const line = y(shown ?? this.now);
 
@@ -464,7 +476,9 @@ export class VerticalTimeline extends LitElement {
             >
               <div class="line"></div>
               <span class="pill ${live ? "live" : ""}">
-                <ha-icon icon="mdi:drag-vertical"></ha-icon>
+                ${loading
+                  ? html`<span class="spinner" role="img" aria-label="Loading"></span>`
+                  : html`<ha-icon icon="mdi:drag-vertical"></ha-icon>`}
                 ${live ? "Live" : `${this.dayLabel(localDay(shown))} · ${this.clock(shown, true)}`}
               </span>
             </div>
@@ -707,7 +721,11 @@ export class VerticalTimeline extends LitElement {
         cursor: pointer;
         touch-action: manipulation;
       }
-      .state .spinner {
+      .pill .spinner {
+        margin: 0 5px;
+      }
+      .state .spinner,
+      .pill .spinner {
         flex: none;
         width: 12px;
         height: 12px;

@@ -171,7 +171,8 @@ type MainViewInternals = HTMLElement & {
   statuses: Array<{ state: string; mode?: string }>;
   shown: number;
   target: number;
-  vodState: string;
+  seek?: { time: number; phase: string };
+  still?: { time: number };
   playback?: unknown;
 };
 
@@ -210,23 +211,22 @@ async function switchAll(): Promise<Timing[]> {
   return results;
 }
 
-// Rewinds the main camera `minutesAgo` and measures until the recording plays.
+// Rewinds the main camera `minutesAgo` and measures until the still of that
+// time shows, and until the recording plays.
 async function rewind(minutesAgo = 10): Promise<Timing> {
   const view = mainView() as MainViewInternals & { playRecording(time: number): void };
-  const video = view.shadowRoot!.querySelector<HTMLVideoElement>("video.vod")!;
-  // A new recording empties the video first; then it plays.
-  let emptied = false;
-  let played = false;
-  const onEmptied = () => (emptied = true);
-  const onPlaying = () => (played ||= emptied);
-  video.addEventListener("emptied", onEmptied);
-  video.addEventListener("playing", onPlaying);
+  const time = Math.round(Date.now() / 1000 - minutesAgo * 60);
   const start = performance.now();
-  view.playRecording(Date.now() / 1000 - minutesAgo * 60);
-  const ok = await waitFor(() => played || (emptied && view.vodState === "error"));
-  video.removeEventListener("emptied", onEmptied);
-  video.removeEventListener("playing", onPlaying);
-  record(`rewind ${minutesAgo} min`, performance.now() - start, ok ? (played ? "playing" : "error") : "timed out");
+  view.playRecording(time);
+  const stillShown = () => {
+    const img = view.shadowRoot!.querySelector<HTMLImageElement>("img.still.on");
+    return Boolean(img?.complete && img.naturalWidth > 0 && view.still?.time === time);
+  };
+  const done = () => view.seek?.phase === "playing" || view.seek?.phase === "failed" || view.seek?.phase === "undecodable";
+  const still = await waitFor(() => stillShown() || done());
+  record(`still ${minutesAgo} min`, performance.now() - start, still ? (stillShown() ? "shown" : view.seek?.phase) : "timed out");
+  const ok = await waitFor(done);
+  record(`rewind ${minutesAgo} min`, performance.now() - start, ok ? view.seek?.phase : "timed out");
   return timings.at(-1)!;
 }
 
@@ -245,7 +245,7 @@ async function openClip(): Promise<Timing | undefined> {
     const modal = find<HTMLElement & { playing: boolean; vodState: string }>("camera-hub-clip-modal");
     if (!phone) return Boolean(modal && (modal.playing || modal.vodState === "error"));
     const view = mainView();
-    return Boolean(view?.playback && (view.vodState === "ready" || view.vodState === "error"));
+    return Boolean(view?.playback && (view.seek?.phase === "playing" || view.seek?.phase === "failed" || view.seek?.phase === "undecodable"));
   });
   record("open clip", performance.now() - start, ok ? "playing" : "timed out");
   return timings.at(-1)!;

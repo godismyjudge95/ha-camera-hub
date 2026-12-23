@@ -19,3 +19,13 @@ export function isCameraOffline(hass: HomeAssistant, entityId: string): boolean 
   const state = hass.states[entityId]?.state;
   return state === undefined || state === "unavailable";
 }
+
+// A still of a camera's recording at `time` (epoch seconds), from Frigate
+// through Camera Hub's proxy. The time is in whole seconds, so taps close
+// together use the browser's cached picture.
+export function recordingStillPath(instanceId: string, camera: string, time: number, height: number): string {
+  return (
+    `/api/camera_hub/recording_still/${encodeURIComponent(instanceId)}/${encodeURIComponent(camera)}` +
+    `/${Math.round(time)}/${height}.jpg`
+  );
+}
