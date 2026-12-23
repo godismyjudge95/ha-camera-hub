@@ -98,11 +98,12 @@ export async function loadPlaylist(url: string, signal?: AbortSignal): Promise<M
 
 // Starts the downloads a player needs to show `startAt` seconds into the
 // recording at `playlistUrl`: the playlist, then its init segment and the
-// segment at that time, at the same time.
-export async function prefetchRecording(playlistUrl: string, startAt = 0): Promise<void> {
-  const playlist = await loadPlaylist(playlistUrl);
+// segment at that time, at the same time. `signal` stops them, for example
+// when the user touches another time.
+export async function prefetchRecording(playlistUrl: string, startAt = 0, signal?: AbortSignal): Promise<void> {
+  const playlist = await loadPlaylist(playlistUrl, signal);
   const index = segmentIndexAt(playlist.segments, startAt);
-  const downloads = [vodCache.fetch(segmentUrl(playlistUrl, playlist.initUri))];
-  if (index >= 0) downloads.push(vodCache.fetch(segmentUrl(playlistUrl, playlist.segments[index].uri)));
+  const downloads = [vodCache.fetch(segmentUrl(playlistUrl, playlist.initUri), signal)];
+  if (index >= 0) downloads.push(vodCache.fetch(segmentUrl(playlistUrl, playlist.segments[index].uri), signal));
   await Promise.all(downloads);
 }

@@ -138,6 +138,8 @@ export class MainView extends LitElement {
   private hideTimer?: ReturnType<typeof setTimeout>;
   private zoomPan?: ZoomPan;
   private recordTimer?: ReturnType<typeof setInterval>;
+  // Downloads started by a touch on the timeline, stopped by the next one.
+  private prefetch?: AbortController;
 
   constructor() {
     super();
@@ -340,9 +342,9 @@ export class MainView extends LitElement {
     this.position = time - windowStart;
     this.duration = windowEnd - windowStart;
     video.playbackRate = this.rate;
-    const vod = new VodPlayer(video, (state, message) => {
+    const vod = new VodPlayer(video, (state, failure) => {
       this.vodState = state;
-      this.vodMessage = message;
+      this.vodMessage = failure?.message;
     });
     this.vod = vod;
     signedUrls.get(this.hass, path).then(
@@ -370,15 +372,18 @@ export class MainView extends LitElement {
   }
 
   // Starts the downloads to play `time`, before the user lets go of the
-  // timeline or the alert.
+  // timeline or the alert. The next touch stops them.
   prefetchRecording(time: number): void {
     const camera = this.camera;
     if (!camera || time >= Date.now() / 1000 - RECORDING_DELAY_SECONDS - 5) return;
     if (this.playback && time >= this.playback.windowStart && time < this.playback.windowEnd) return;
+    this.prefetch?.abort();
+    const prefetch = new AbortController();
+    this.prefetch = prefetch;
     const { windowStart, path } = this.window(camera, time);
     void signedUrls
       .get(this.hass, path)
-      .then((url) => prefetchRecording(url, time - windowStart))
+      .then((url) => prefetchRecording(url, time - windowStart, prefetch.signal))
       // Only a head start: the playback itself reports its errors.
       .catch(() => undefined);
   }

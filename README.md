@@ -199,11 +199,14 @@ integration's proxy in Home Assistant, so it also works away from home.
   the other one. While a stream connects, the main view shows the camera's
   latest still.
 - **Recordings and clips:** played from Frigate's HLS playlists by a small fMP4
-  player in the card. It loads only the segments near the play position, and
-  downloads the next segment while it plays the current one. Frigate takes
-  more than a second for each recording request, so a touch on an alert or on
-  the timeline starts the downloads before the player asks for them, and
-  recent downloads stay in memory for a minute.
+  player in the card. It loads only the segments near the play position. The
+  segment at a new position downloads first and alone (a segment is a few
+  megabytes, and two downloads at once share the bandwidth); the next one
+  downloads after it is in the player. A seek to another part stops the
+  downloads that are no longer needed. Frigate takes more than a second for
+  each recording request, so a touch on an alert or on the timeline starts
+  the downloads before the player asks for them, the next touch stops them,
+  and recent downloads stay in memory for a minute.
 - **Streams a device cannot decode:** after two decode failures of a stream,
   the device plays the camera's detect stream and remembers that for 7 days,
   so it does not try the main stream again at each start.

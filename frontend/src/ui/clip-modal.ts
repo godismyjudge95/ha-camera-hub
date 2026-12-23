@@ -118,9 +118,9 @@ export class ClipModal extends LitElement {
     );
     const path = clipPlaylistPath(this.instanceId, this.review);
     if (!path) return;
-    const player = new VodPlayer(video, (state, message) => {
+    const player = new VodPlayer(video, (state, failure) => {
       this.vodState = state;
-      this.message = message;
+      this.message = failure?.message;
     });
     this.player = player;
     signedUrls.get(this.hass, path).then(

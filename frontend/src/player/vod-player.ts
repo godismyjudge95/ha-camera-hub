@@ -17,6 +17,7 @@ import { type MediaPlaylist, segmentIndexAt, segmentUrl } from "./hls";
 import { describeMediaError, mediaErrorDetails, videoLabel } from "./media-error";
 import { codecsFromInitSegment, videoSizeFromInitSegment } from "./mp4-codecs";
 import { type AttachedMediaSource, attachMediaSource, hasMediaSource, playsHlsNatively } from "./mse";
+import { SegmentLoader } from "./segment-loader";
 import { loadPlaylist, vodCache } from "./vod-cache";
 import { errorMessage } from "../errors";
 import { type LogDetails, logger } from "../log";
@@ -30,17 +31,35 @@ const BEHIND_SECONDS = 60;
 
 export type VodState = "loading" | "ready" | "error";
 
+// Why a recording did not play. `undecodable`: this device cannot decode
+// the video (its codec or size), so trying again cannot help.
+export interface VodFailure {
+  message: string;
+  undecodable: boolean;
+}
+
+class UndecodableError extends Error {}
+
 export class VodPlayer {
   private playlist?: MediaPlaylist;
   private playlistUrl = "";
   private buffer?: SourceBuffer;
   private attached?: AttachedMediaSource;
-  private readonly loaded = new Set<number>();
-  private loading = false;
+  private loader?: SegmentLoader;
+  // Resolves when the init segment is in the buffer, so a segment that
+  // downloaded before can be appended.
+  private sourceReady?: Promise<void>;
+  private markSourceReady = () => {};
+  // The buffer takes one operation at a time; they wait here in order.
+  private operations: Promise<void> = Promise.resolve();
+  // The time to show, in seconds from the start of the recording, until
+  // the media source is attached and the video can seek.
+  private target = 0;
+  private started = false;
   private closed = false;
   private failed = false;
   private native = false;
-  private abort = new AbortController();
+  private readonly abort = new AbortController();
   // For messages and the log: the codec and size, and the playlist path
   // without its token.
   private label = "";
@@ -48,7 +67,7 @@ export class VodPlayer {
 
   constructor(
     private readonly video: HTMLVideoElement,
-    private readonly onState: (state: VodState, message?: string) => void,
+    private readonly onState: (state: VodState, failure?: VodFailure) => void,
   ) {}
 
   get duration(): number {
@@ -56,25 +75,51 @@ export class VodPlayer {
     return this.playlist?.duration ?? 0;
   }
 
+  // Shows `seconds` into the recording. Before the video can seek, the
+  // downloads move to the new time at once; the stale ones stop.
+  seek(seconds: number): void {
+    this.target = seconds;
+    if (this.buffer || this.native) this.video.currentTime = seconds;
+    else this.loader?.update();
+  }
+
   // Loads a signed playlist URL and starts playing at `startAt` seconds.
   async load(playlistUrl: string, startAt = 0): Promise<void> {
+    this.target = startAt;
     this.onState("loading");
     this.recording = new URL(playlistUrl, location.href).pathname;
     this.video.addEventListener("error", this.onVideoError);
     if (!hasMediaSource() && playsHlsNatively(this.video)) {
-      await this.loadNative(playlistUrl, startAt);
+      await this.loadNative(playlistUrl);
       return;
     }
     try {
-      this.playlist = await this.wait(loadPlaylist(playlistUrl, this.abort.signal));
+      this.playlist = await this.shared(() => loadPlaylist(playlistUrl, this.abort.signal), this.abort.signal);
       this.playlistUrl = playlistUrl;
       if (this.playlist.segments.length === 0) throw new Error("There is no recording for this time");
 
-      // The first segment downloads while the init segment does: Frigate
-      // takes about as long for the small init as for a segment.
-      const first = this.playlist.segments[segmentIndexAt(this.playlist.segments, startAt)];
-      if (first) void this.fetchBytes(first.uri).catch(() => undefined);
-      const init = new Uint8Array(await this.fetchBytes(this.playlist.initUri));
+      // The segment at the start downloads while the init segment does:
+      // Frigate takes about as long for the small init as for a segment.
+      this.sourceReady = new Promise((resolve) => (this.markSourceReady = resolve));
+      const playlist = this.playlist;
+      this.loader = new SegmentLoader(
+        playlist.segments,
+        {
+          position: () => (this.buffer ? this.video.currentTime : this.target),
+          download: (index, signal) => this.fetchBytes(playlist.segments[index].uri, signal),
+          append: async (index, data) => {
+            await this.sourceReady;
+            log.debug("Appending a segment", { recording: this.recording, index, start_s: playlist.segments[index].start });
+            await this.append(data);
+          },
+          onLoaded: () => this.onSegmentLoaded(),
+          onError: (error, index) =>
+            this.fail(error, index >= 0 ? { segment: index, segment_start_s: Math.round(playlist.segments[index].start) } : undefined),
+        },
+        AHEAD_SECONDS,
+      );
+      this.loader.update();
+      const init = new Uint8Array(await this.fetchBytes(this.playlist.initUri, this.abort.signal));
       const codecs = codecsFromInitSegment(init);
       this.label = videoLabel(codecs, videoSizeFromInitSegment(init));
       log.info("Loading a recording", {
@@ -83,7 +128,7 @@ export class VodPlayer {
         video: this.label,
         segments: this.playlist.segments.length,
         duration_s: Math.round(this.playlist.duration),
-        start_s: Math.round(startAt),
+        start_s: Math.round(this.target),
       });
       this.attached = await attachMediaSource(this.video);
       const { mediaSource } = this.attached;
@@ -92,31 +137,39 @@ export class VodPlayer {
 
       const type = `video/mp4; codecs="${codecs}"`;
       if (!this.attached.isTypeSupported(type)) {
-        throw new Error(`This device cannot play this video format (${this.label})`);
+        throw new UndecodableError(`This device cannot play this video format (${this.label})`);
       }
-      this.buffer = mediaSource.addSourceBuffer(type);
-      this.buffer.mode = "segments";
+      const buffer = mediaSource.addSourceBuffer(type);
+      buffer.mode = "segments";
+      this.buffer = buffer;
       await this.append(init.buffer);
-
+      this.video.currentTime = this.target;
       this.video.addEventListener("timeupdate", this.onProgress);
       this.video.addEventListener("seeking", this.onProgress);
-      this.video.currentTime = startAt;
-      // Play as soon as the segment at the start position is in; the rest
-      // loads while it plays.
-      await this.fill(1);
-      if (this.closed || this.failed) return;
-      this.onState("ready");
-      // A refused autoplay leaves the video paused; the Play button starts it.
-      void this.video.play().catch(() => undefined);
-      void this.fill();
+      this.markSourceReady();
     } catch (error) {
       this.fail(error);
     }
   }
 
+  // Plays as soon as the segment at the play position is in; the rest
+  // loads while it plays.
+  private onSegmentLoaded(): void {
+    if (this.closed || this.failed || !this.buffer || !this.loader) return;
+    void this.trim();
+    if (this.started) return;
+    const index = segmentIndexAt(this.playlist?.segments ?? [], this.video.currentTime);
+    if (index < 0 || !this.loader.isLoaded(index)) return;
+    this.started = true;
+    this.onState("ready");
+    // A refused autoplay leaves the video paused; the Play button starts it.
+    void this.video.play().catch(() => undefined);
+  }
+
   close(): void {
     this.closed = true;
     this.abort.abort();
+    this.loader?.close();
     this.removeListeners();
     if (this.native) {
       this.video.removeAttribute("src");
@@ -133,7 +186,7 @@ export class VodPlayer {
   }
 
   // Playback moved: load what the new position needs.
-  private readonly onProgress = () => void this.fill();
+  private readonly onProgress = () => this.loader?.update();
 
   private readonly onVideoError = () => this.fail(new Error("The video failed"));
 
@@ -145,7 +198,15 @@ export class VodPlayer {
     if (this.closed || this.failed) return;
     this.failed = true;
     this.removeListeners();
+    // Nothing more plays: the downloads would only take the bandwidth.
+    this.abort.abort();
+    this.loader?.close();
     const message = describeMediaError(this.video.error, this.label) ?? errorMessage(error);
+    const code = this.video.error?.code;
+    const undecodable =
+      error instanceof UndecodableError ||
+      code === MediaError.MEDIA_ERR_DECODE ||
+      code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED;
     log.error(`A recording did not play: ${message}`, {
       recording: this.recording,
       video: this.label,
@@ -155,10 +216,10 @@ export class VodPlayer {
       position_s: Math.round(this.video.currentTime),
       ...details,
     });
-    this.onState("error", message);
+    this.onState("error", { message, undecodable });
   }
 
-  private async loadNative(playlistUrl: string, startAt: number): Promise<void> {
+  private async loadNative(playlistUrl: string): Promise<void> {
     this.native = true;
     const video = this.video;
     video.srcObject = null;
@@ -180,56 +241,11 @@ export class VodPlayer {
       this.fail(new Error("The recording is not available"));
       return;
     }
-    video.currentTime = startAt;
+    video.currentTime = this.target;
     this.onState("ready");
     // A refused autoplay leaves the video paused; the Play button starts it.
     void video.play().catch(() => undefined);
   }
-
-  // Appends the segments from the play position to AHEAD_SECONDS ahead, or
-  // at most `limit` segments. The next segment downloads while the current
-  // one is appended.
-  private readonly fill = async (limit = Infinity): Promise<void> => {
-    const playlist = this.playlist;
-    if (!playlist || this.loading || this.closed || this.failed) return;
-    this.loading = true;
-    try {
-      const time = this.video.currentTime;
-      const first = segmentIndexAt(playlist.segments, time);
-      const wanted: number[] = [];
-      for (let i = first; i < playlist.segments.length && wanted.length < limit; i++) {
-        if (playlist.segments[i].start > time + AHEAD_SECONDS) break;
-        if (!this.loaded.has(i)) wanted.push(i);
-      }
-      let next = wanted.length ? this.fetchBytes(playlist.segments[wanted[0]].uri) : undefined;
-      for (let n = 0; n < wanted.length; n++) {
-        const i = wanted[n];
-        const segment = playlist.segments[i];
-        const download = next!;
-        next = n + 1 < wanted.length ? this.fetchBytes(playlist.segments[wanted[n + 1]].uri) : undefined;
-        // A download started ahead that is not used must not report an error.
-        next?.catch(() => undefined);
-        log.debug("Appending a segment", { recording: this.recording, index: i, start_s: segment.start });
-        try {
-          await this.append(await download);
-        } catch (error) {
-          this.fail(error, { segment: i, segment_start_s: Math.round(segment.start) });
-          return;
-        }
-        this.loaded.add(i);
-        // A seek during the download moves the window: start again from there.
-        if (Math.abs(this.video.currentTime - time) > segment.duration) break;
-      }
-      await this.trim();
-    } catch (error) {
-      this.fail(error);
-    } finally {
-      this.loading = false;
-    }
-    // A seek during the download can leave the new position without data.
-    const index = segmentIndexAt(playlist.segments, this.video.currentTime);
-    if (limit === Infinity && !this.closed && !this.failed && index >= 0 && !this.loaded.has(index)) void this.fill();
-  };
 
   private async trim(): Promise<void> {
     const playlist = this.playlist;
@@ -239,20 +255,39 @@ export class VodPlayer {
     const keepTo = this.video.currentTime + AHEAD_SECONDS * 2;
     if (keepFrom > 0) await this.remove(0, keepFrom);
     if (keepTo < playlist.duration) await this.remove(keepTo, playlist.duration);
-    for (const index of [...this.loaded]) {
-      const segment = playlist.segments[index];
-      if (segment.start + segment.duration <= keepFrom || segment.start >= keepTo) this.loaded.delete(index);
+    this.loader?.forget((segment) => segment.start + segment.duration <= keepFrom || segment.start >= keepTo);
+  }
+
+  // A download for this player stops when `signal` aborts (a stale seek,
+  // or the player closed). The player closing stops it too.
+  private fetchBytes(uri: string, signal: AbortSignal): Promise<ArrayBuffer> {
+    const url = this.playlistUrl ? segmentUrl(this.playlistUrl, uri) : uri;
+    if (signal !== this.abort.signal) {
+      const stop = () => linked.abort();
+      const linked = new AbortController();
+      this.abort.signal.addEventListener("abort", stop, { once: true });
+      signal.addEventListener("abort", stop, { once: true });
+      signal = linked.signal;
+    }
+    const own = signal;
+    return this.shared(() => vodCache.fetch(url, own), own);
+  }
+
+  // A download may be shared with a prefetch that the next touch on the
+  // timeline stops. Stopped by someone else, it starts again for this player.
+  private async shared<T>(get: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    try {
+      return await this.wait(get(), signal);
+    } catch (error) {
+      if ((error as { name?: string }).name !== "AbortError" || signal.aborted) throw error;
+      return this.wait(get(), signal);
     }
   }
 
-  private fetchBytes(uri: string): Promise<ArrayBuffer> {
-    return this.wait(vodCache.fetch(segmentUrl(this.playlistUrl, uri), this.abort.signal));
-  }
-
-  // Waits for a shared download; a closed player stops waiting, while the
-  // download itself goes on for whoever else needs it.
-  private wait<T>(promise: Promise<T>): Promise<T> {
-    const signal = this.abort.signal;
+  // Waits for a download that may be shared (a prefetch started it): an
+  // aborted wait stops waiting, while a shared download itself goes on for
+  // whoever else needs it.
+  private wait<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (signal.aborted) {
         reject(new DOMException("The player closed", "AbortError"));
@@ -282,7 +317,14 @@ export class VodPlayer {
     return this.whenIdle(() => this.buffer!.remove(start, end));
   }
 
+  // Runs a buffer operation after the ones before it.
   private whenIdle(operation: () => void): Promise<void> {
+    const next = this.operations.then(() => this.run(operation));
+    this.operations = next.catch(() => undefined);
+    return next;
+  }
+
+  private run(operation: () => void): Promise<void> {
     const buffer = this.buffer;
     if (!buffer) return Promise.resolve();
     if (this.attached?.mediaSource.readyState !== "open") {
