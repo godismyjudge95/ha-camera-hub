@@ -4,6 +4,7 @@ import type { HomeAssistant, HubZone } from "../ha-types";
 import { tokens } from "../styles";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
+import { defineElement } from "../define";
 
 const log = logger("pause");
 
@@ -205,4 +206,4 @@ export class PauseBar extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-pause-bar", PauseBar);
+defineElement("camera-hub-pause-bar", PauseBar);

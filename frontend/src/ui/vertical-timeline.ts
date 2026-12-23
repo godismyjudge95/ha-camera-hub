@@ -17,6 +17,7 @@ import {
   recordedRanges,
   timeAt,
 } from "../timeline-math";
+import { defineElement } from "../define";
 
 const log = logger("timeline");
 
@@ -617,4 +618,4 @@ export class VerticalTimeline extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-vertical-timeline", VerticalTimeline);
+defineElement("camera-hub-vertical-timeline", VerticalTimeline);

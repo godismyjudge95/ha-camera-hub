@@ -10,6 +10,7 @@ import { tokens } from "../styles";
 import { cellStream } from "./grid-layout";
 import { type Box, tvLayout } from "./tv-layout";
 import "./tv-live";
+import { defineElement } from "../define";
 
 const log = logger("cast");
 
@@ -175,4 +176,4 @@ function position(box: Box): string {
   return `left: ${box.x}px; top: ${box.y}px; width: ${box.width}px; height: ${box.height}px`;
 }
 
-customElements.define("camera-hub-cast-screen", CastScreen);
+defineElement("camera-hub-cast-screen", CastScreen);

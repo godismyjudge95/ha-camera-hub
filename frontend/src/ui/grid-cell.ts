@@ -4,6 +4,7 @@ import { isCameraOffline, snapshotUrl } from "../api/snapshot";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { LivePlayer, type PlayerStatus } from "../player/live-player";
 import { tokens } from "../styles";
+import { defineElement } from "../define";
 
 // One camera of the pinned grid: its live video, without controls. A tap
 // shows the camera in the main view, with all its controls.
@@ -208,4 +209,4 @@ export class GridCell extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-grid-cell", GridCell);
+defineElement("camera-hub-grid-cell", GridCell);

@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 
 import { tokens } from "../styles";
+import { defineElement } from "../define";
 
 // "live": a live camera. "playback": a camera's recording, rewound from live.
 // "clip": the recording of one alert.
@@ -385,4 +386,4 @@ export class PlayerControls extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-player-controls", PlayerControls);
+defineElement("camera-hub-player-controls", PlayerControls);

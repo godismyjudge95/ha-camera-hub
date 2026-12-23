@@ -37,6 +37,7 @@ import { presignStreams } from "./player/go2rtc-socket";
 import { prefetchRecording } from "./player/vod-cache";
 import { signedUrls } from "./api/signed-urls";
 import { clipPlaylistPath } from "./reviews";
+import { defineElement } from "./define";
 
 const log = logger("card");
 
@@ -1016,7 +1017,7 @@ export class CameraHubCard extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-card", CameraHubCard);
+defineElement("camera-hub-card", CameraHubCard);
 
 const registry = window as unknown as { customCards?: Array<Record<string, unknown>> };
 registry.customCards ??= [];

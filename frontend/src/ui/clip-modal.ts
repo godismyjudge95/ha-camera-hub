@@ -11,6 +11,7 @@ import { errorMessage } from "../errors";
 import { logger } from "../log";
 import { fileName, saveFrame, saveRecording } from "../save";
 import { ZoomPan } from "./zoom";
+import { defineElement } from "../define";
 
 const log = logger("clip");
 
@@ -362,4 +363,4 @@ export class ClipModal extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-clip-modal", ClipModal);
+defineElement("camera-hub-clip-modal", ClipModal);

@@ -4,6 +4,7 @@ import { isCameraOffline, snapshotUrl } from "../api/snapshot";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { LivePlayer, type PlayerStatus } from "../player/live-player";
 import { tokens } from "../styles";
+import { defineElement } from "../define";
 
 // The one live video on a TV (Home Assistant Cast). A Chromecast plays only
 // one video at a time, so the cast screen shows at most one of these, and
@@ -120,4 +121,4 @@ export class TvLive extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-tv-live", TvLive);
+defineElement("camera-hub-tv-live", TvLive);

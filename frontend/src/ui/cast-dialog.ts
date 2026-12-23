@@ -5,6 +5,7 @@ import { type CastChoice, dashboardView, liveCamera, startCast, stopCast, update
 import { errorMessage } from "../errors";
 import type { CastTarget, HomeAssistant, HubCamera } from "../ha-types";
 import { tokens } from "../styles";
+import { defineElement } from "../define";
 
 // Picks the cameras to show on a TV, and the one of them that plays live,
 // and casts this dashboard view to it. The TV then shows only those cameras
@@ -312,4 +313,4 @@ export class CastDialog extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-cast-dialog", CastDialog);
+defineElement("camera-hub-cast-dialog", CastDialog);

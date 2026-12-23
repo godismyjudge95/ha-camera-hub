@@ -9,6 +9,7 @@ import { errorMessage } from "../errors";
 import { logger } from "../log";
 import "./talk-banner";
 import { ZoomPan } from "./zoom";
+import { defineElement } from "../define";
 
 const log = logger("doorbell");
 
@@ -336,4 +337,4 @@ export class DoorbellOverlay extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-doorbell-overlay", DoorbellOverlay);
+defineElement("camera-hub-doorbell-overlay", DoorbellOverlay);

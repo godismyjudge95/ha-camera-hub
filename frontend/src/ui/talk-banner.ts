@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 
 import type { TalkUpdate } from "../player/talk";
 import { tokens } from "../styles";
+import { defineElement } from "../define";
 
 const LEVELS = [0.15, 0.35, 0.55, 0.75, 0.9];
 
@@ -110,4 +111,4 @@ export class TalkBanner extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-talk-banner", TalkBanner);
+defineElement("camera-hub-talk-banner", TalkBanner);

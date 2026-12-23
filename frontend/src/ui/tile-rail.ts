@@ -4,6 +4,7 @@ import { isCameraOffline, snapshotUrl } from "../api/snapshot";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { pinnedCameras } from "../pins";
 import { tokens } from "../styles";
+import { defineElement } from "../define";
 
 // Small still images of every camera. A tap selects the camera for the main
 // view; the pin button on a tile pins or unpins the camera. With two or more
@@ -223,4 +224,4 @@ export class TileRail extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-tile-rail", TileRail);
+defineElement("camera-hub-tile-rail", TileRail);

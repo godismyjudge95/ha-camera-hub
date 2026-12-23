@@ -14,6 +14,7 @@ import {
   thumbnailPath,
 } from "../reviews";
 import { tokens } from "../styles";
+import { defineElement } from "../define";
 
 const FILTERS: Array<{ id: ReviewFilter; label: string }> = [
   { id: "all", label: "All" },
@@ -414,4 +415,4 @@ export class ClipsStrip extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-clips-strip", ClipsStrip);
+defineElement("camera-hub-clips-strip", ClipsStrip);

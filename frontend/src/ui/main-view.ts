@@ -17,6 +17,7 @@ import { errorMessage } from "../errors";
 import { logger } from "../log";
 import { fileName, saveFrame, saveRecording } from "../save";
 import { NO_ZOOM, ZoomPan, type ZoomState } from "./zoom";
+import { defineElement } from "../define";
 
 const log = logger("main-view");
 
@@ -1005,4 +1006,4 @@ export class MainView extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-main-view", MainView);
+defineElement("camera-hub-main-view", MainView);

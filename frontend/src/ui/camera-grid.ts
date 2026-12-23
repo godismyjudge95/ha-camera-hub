@@ -5,6 +5,7 @@ import type { HomeAssistant, HubCamera } from "../ha-types";
 import { tokens } from "../styles";
 import "./grid-cell";
 import { type GridShape, cellStream, gridShape, phoneGridMaxHeight } from "./grid-layout";
+import { defineElement } from "../define";
 
 const GAP = 8;
 
@@ -125,4 +126,4 @@ export class CameraGrid extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-camera-grid", CameraGrid);
+defineElement("camera-hub-camera-grid", CameraGrid);

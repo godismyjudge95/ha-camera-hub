@@ -5,6 +5,7 @@ import type { HomeAssistant, HubCamera } from "../ha-types";
 import { tokens } from "../styles";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
+import { defineElement } from "../define";
 
 const log = logger("ptz");
 
@@ -235,4 +236,4 @@ export class PtzPad extends LitElement {
   ];
 }
 
-customElements.define("camera-hub-ptz-pad", PtzPad);
+defineElement("camera-hub-ptz-pad", PtzPad);
