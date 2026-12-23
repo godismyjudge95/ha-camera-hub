@@ -794,7 +794,7 @@ export class MainView extends LitElement {
       }
       .shade.top {
         top: 0;
-        height: 72px;
+        height: calc(58px + var(--ch-inset-top, 14px));
         background: linear-gradient(rgba(0, 0, 0, 0.55), transparent);
       }
       .shade.bottom {
@@ -802,9 +802,11 @@ export class MainView extends LitElement {
         height: 160px;
         background: linear-gradient(transparent, rgba(0, 0, 0, 0.6));
       }
+      /* The card sets the --ch-inset-* values in its video view, where the
+         video reaches the screen's edges. */
       .overlay.top {
         position: absolute;
-        inset: 14px 16px auto 16px;
+        inset: var(--ch-inset-top, 14px) var(--ch-inset-right, 16px) auto var(--ch-inset-left, 16px);
         display: flex;
         align-items: center;
         gap: 12px;
@@ -964,6 +966,7 @@ export class MainView extends LitElement {
       .chrome {
         position: absolute;
         inset: auto 0 0 0;
+        padding: 0 var(--ch-inset-right, 0px) var(--ch-inset-bottom, 0px) var(--ch-inset-left, 0px);
         opacity: 0;
         pointer-events: none;
         transition: opacity 200ms ease;

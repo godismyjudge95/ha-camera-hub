@@ -56,7 +56,10 @@ notifications for Frigate's person alerts.
   card again. Zoom, the controls and the messages work there too.
 - On a phone, turning it to landscape shows the video full screen, and
   turning it back to portrait shows the card again. A full screen from the
-  button stays when the phone turns.
+  button stays when the phone turns. Entering or leaving full screen, with
+  the button or a turn, keeps the video playing: live does not connect
+  again, and a recording plays on. The name and the buttons over the video
+  keep clear of the screen's edges and a notch.
 - "Cast" (with a Google Cast device in Home Assistant's Cast integration):
   choose the TV, tick the cameras and mark one "Live", then "Cast" shows
   this dashboard view on the TV with only those cameras. A Chromecast plays

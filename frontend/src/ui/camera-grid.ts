@@ -117,8 +117,8 @@ export class CameraGrid extends LitElement {
       /* The card's buttons for the layout, over the top right cell. */
       slot[name="actions"] {
         position: absolute;
-        top: 8px;
-        right: 8px;
+        top: var(--ch-inset-top, 8px);
+        right: var(--ch-inset-right, 8px);
         z-index: 1;
         display: block;
       }

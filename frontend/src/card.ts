@@ -559,9 +559,7 @@ export class CameraHubCard extends LitElement {
       ${this.phone ? nothing : this.pausesButton()}
     </camera-hub-clips-strip>`;
     return html`
-      ${this.phone
-        ? this.renderPhone(mainView, tiles, alerts, timeline, pause, alerting.size > 0)
-        : this.renderTablet(mainView, tiles, alerts, timeline, pause, main)}
+      ${this.renderLayout(mainView, tiles, alerts, timeline, pause, main, alerting.size > 0)}
       ${this.openClip
         ? html`<camera-hub-clip-modal
             .hass=${this.hass}
@@ -721,42 +719,37 @@ export class CameraHubCard extends LitElement {
     </div>`;
   }
 
-  private renderTablet(
+  // One layout for the tablet and the phone. The main view keeps its place
+  // in it, so it stays the same element when the card changes between them
+  // (a phone that turns to landscape is as wide as a tablet) and when the
+  // video view hides the other parts: its live stream and its recording
+  // play on, without a new connection.
+  private renderLayout(
     mainView: TemplateResult,
     tiles: TemplateResult,
     alerts: TemplateResult,
     timeline: TemplateResult | typeof nothing,
     pause: TemplateResult,
     main: HubCamera | undefined,
+    alerting: boolean,
   ) {
-    // The video view keeps this layout without its other parts, so the main
-    // view stays the same element and its video plays on.
     const video = this.view.mode === "video";
+    const phone = this.phone;
     const collapsed = video || (this.railCollapsed && !this.timelineOpen);
     const alertsCollapsed = video || this.alertsCollapsed;
-    let side: TemplateResult | typeof nothing = nothing;
-    if (this.timelineOpen && !video) {
-      side = html`<div class="side">
-        <div class="side-head">
-          <span>Timeline · ${main?.name ?? ""}</span>
-          <button class="pill-button" @click=${() => (this.timelineOpen = false)}>
-            <ha-icon icon="mdi:close"></ha-icon>Close
-          </button>
-        </div>
-        ${timeline}
-      </div>`;
-    } else if (!collapsed) {
-      side = html`<div class="side">${tiles}</div>`;
-    }
-    const clips = alertsCollapsed ? nothing : alerts;
+    const classes = phone
+      ? "layout phone"
+      : `layout tablet ${collapsed ? "collapsed" : ""} ${alertsCollapsed ? "alerts-collapsed" : ""}`;
     return html`
-      <div
-        class="layout ${collapsed ? "collapsed" : ""} ${alertsCollapsed ? "alerts-collapsed" : ""}"
-        style="translate: ${this.shift[0]}px ${this.shift[1]}px"
-      >
-        ${mainView} ${side} ${clips}
+      <div class=${classes} style=${phone ? "" : `translate: ${this.shift[0]}px ${this.shift[1]}px`}>
+        <div class="main-area">${mainView}${phone && !video ? this.phoneTabs(alerting) : nothing}</div>
+        ${video
+          ? nothing
+          : phone
+            ? this.phonePanel(tiles, alerts, timeline, pause)
+            : this.tabletParts(tiles, alerts, timeline, main, collapsed)}
       </div>
-      ${this.pausesOpen
+      ${this.pausesOpen && !phone
         ? html`<div class="sheet-backdrop" @click=${() => (this.pausesOpen = false)}>
             <div class="sheet" role="dialog" aria-label="Phone alerts" @click=${(event: Event) => event.stopPropagation()}>
               <div class="sheet-head">
@@ -772,58 +765,74 @@ export class CameraHubCard extends LitElement {
     `;
   }
 
-  private renderPhone(
-    mainView: TemplateResult,
+  // Tablet: the tiles or the timeline next to the main view, the alerts
+  // under it.
+  private tabletParts(
     tiles: TemplateResult,
     alerts: TemplateResult,
     timeline: TemplateResult | typeof nothing,
-    pause: TemplateResult,
-    alerting: boolean,
+    main: HubCamera | undefined,
+    collapsed: boolean,
   ) {
-    const { zones, paused: pausedZones } = this.notifyZones();
-    const paused = pausedZones.length > 0;
-    const notifyZones = zones.length > 0;
-    // The video view keeps this layout without the tabs, so the main view
-    // stays the same element and its video plays on.
-    const video = this.view.mode === "video";
+    let side: TemplateResult | typeof nothing = nothing;
+    if (this.timelineOpen) {
+      side = html`<div class="side">
+        <div class="side-head">
+          <span>Timeline · ${main?.name ?? ""}</span>
+          <button class="pill-button" @click=${() => (this.timelineOpen = false)}>
+            <ha-icon icon="mdi:close"></ha-icon>Close
+          </button>
+        </div>
+        ${timeline}
+      </div>`;
+    } else if (!collapsed) {
+      side = html`<div class="side">${tiles}</div>`;
+    }
+    return html`${side} ${this.alertsCollapsed ? nothing : alerts}`;
+  }
+
+  private notifyTab(): boolean {
+    return this.notifyZones().zones.length > 0;
+  }
+
+  private phoneTabs(alerting: boolean) {
+    const paused = this.notifyZones().paused.length > 0;
     const tabs: Array<{ id: PhoneTab; label: string; dot?: string }> = [
       { id: "cameras", label: "Cameras" },
       { id: "alerts", label: "Alerts", dot: alerting ? "red" : undefined },
       { id: "timeline", label: "Timeline" },
-      ...(notifyZones ? [{ id: "pause" as const, label: "Pause", dot: paused ? "amber" : undefined }] : []),
+      ...(this.notifyTab() ? [{ id: "pause" as const, label: "Pause", dot: paused ? "amber" : undefined }] : []),
     ];
-    return html`
-      <div class="phone">
-        <div class="sticky">
-          ${mainView}
-          ${video
-            ? nothing
-            : html`<div class="tabs" role="tablist">
-            ${tabs.map(
-              (tab) => html`<button
-                role="tab"
-                aria-selected=${this.tab === tab.id}
-                class="tab ${this.tab === tab.id ? "on" : ""}"
-                @click=${() => (this.tab = tab.id)}
-              >
-                ${tab.label}${tab.dot ? html`<span class="tab-dot ${tab.dot}"></span>` : nothing}
-              </button>`,
-            )}
-              </div>`}
-        </div>
-        ${video
-          ? nothing
-          : html`<div class="panel">
-              ${this.tab === "alerts"
-                ? alerts
-                : this.tab === "timeline"
-                  ? timeline
-                  : this.tab === "pause" && notifyZones
-                    ? pause
-                    : tiles}
-            </div>`}
-      </div>
-    `;
+    return html`<div class="tabs" role="tablist">
+      ${tabs.map(
+        (tab) => html`<button
+          role="tab"
+          aria-selected=${this.tab === tab.id}
+          class="tab ${this.tab === tab.id ? "on" : ""}"
+          @click=${() => (this.tab = tab.id)}
+        >
+          ${tab.label}${tab.dot ? html`<span class="tab-dot ${tab.dot}"></span>` : nothing}
+        </button>`,
+      )}
+    </div>`;
+  }
+
+  // Phone: the open tab, under the video and the tabs.
+  private phonePanel(
+    tiles: TemplateResult,
+    alerts: TemplateResult,
+    timeline: TemplateResult | typeof nothing,
+    pause: TemplateResult,
+  ) {
+    return html`<div class="panel">
+      ${this.tab === "alerts"
+        ? alerts
+        : this.tab === "timeline"
+          ? timeline
+          : this.tab === "pause" && this.notifyTab()
+            ? pause
+            : tiles}
+    </div>`;
   }
 
   static override styles = [
@@ -857,11 +866,25 @@ export class CameraHubCard extends LitElement {
       .surface.video .layout {
         --ch-main-max-height: 100dvh;
       }
+      /* The empty rows of the hidden parts take no room: with their gaps
+         the video would be taller than the screen and lose its top. */
+      .surface.video .layout.tablet,
+      .surface.video .layout.phone {
+        gap: 0;
+      }
+      /* The video reaches the screen's edges, so the controls over it keep
+         clear of the edges, a notch and the system bars. */
+      .surface.video {
+        --ch-inset-top: max(16px, env(safe-area-inset-top, 0px));
+        --ch-inset-right: max(16px, env(safe-area-inset-right, 0px));
+        --ch-inset-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+        --ch-inset-left: max(16px, env(safe-area-inset-left, 0px));
+      }
       .surface.video camera-hub-main-view,
       .surface.video camera-hub-camera-grid {
         --ch-radius-main: 0px;
       }
-      .surface.video .sticky {
+      .surface.video .main-area {
         position: static;
         margin: 0;
         padding: 0;
@@ -918,7 +941,7 @@ export class CameraHubCard extends LitElement {
         top: 4px;
         right: 4px;
       }
-      .layout {
+      .layout.tablet {
         transition: translate 2s ease;
         display: grid;
         gap: calc(var(--ch-gap) * 1.5) var(--ch-gap);
@@ -1015,7 +1038,7 @@ export class CameraHubCard extends LitElement {
          height so the alerts stay on screen. Hidden tiles or alerts give the
          video their room. */
       @container (min-width: 900px) {
-        .layout {
+        .layout.tablet {
           grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 420px);
           grid-template-areas: "main rail" "clips rail";
           grid-template-rows: auto 1fr;
@@ -1023,22 +1046,26 @@ export class CameraHubCard extends LitElement {
           --ch-rail-columns: 2;
           --ch-main-max-height: calc(100dvh - var(--ch-header) - 200px);
         }
-        .layout.collapsed {
+        .layout.tablet.collapsed {
           grid-template-columns: minmax(0, 1fr);
           grid-template-areas: "main" "clips";
         }
-        .layout.alerts-collapsed {
+        .layout.tablet.alerts-collapsed {
           --ch-main-max-height: calc(100dvh - var(--ch-header) - 2 * var(--ch-gap));
         }
       }
       /* Phone: the video and the tabs stay under Home Assistant's header
          while the open tab scrolls. */
-      .phone {
+      /* On the tablet the main view is an item of the layout's grid. */
+      .layout.tablet .main-area {
+        display: contents;
+      }
+      .layout.phone {
         --ch-rail-columns: 2;
         /* The timeline fills the screen under the video and the tabs. */
         --ch-timeline-height: max(320px, calc(100dvh - var(--ch-header) - 400px));
       }
-      .sticky {
+      .layout.phone .main-area {
         position: sticky;
         top: var(--ch-header);
         z-index: 2;
