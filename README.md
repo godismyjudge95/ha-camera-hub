@@ -4,6 +4,8 @@ A Home Assistant integration for [Frigate](https://frigate.video) cameras. It gi
 you one dashboard card for a wall tablet or a phone, and it sends the phone
 notifications for Frigate's person alerts.
 
+![The card on a tablet: the live view, the camera tiles and the recent alerts](docs/images/tablet.jpg)
+
 **The card:**
 - A large live view and a tile for every camera. A tap on a tile shows that
   camera in the large view.
@@ -56,10 +58,19 @@ notifications for Frigate's person alerts.
 - A doorbell screen over every card when the doorbell rings or a person comes
   to the door.
 
+| Rewind | Pinned cameras | Doorbell |
+|---|---|---|
+| ![Rewind: a recording plays, with the timeline of the day at the right](docs/images/rewind.jpg) | ![Four pinned cameras in a grid](docs/images/pinned-grid.jpg) | ![The doorbell screen after a ring](docs/images/doorbell.jpg) |
+
 On a phone (a card narrower than 700 px) the video and the tabs stay at the
 top, under Home Assistant's header, with the controls under the video. The
 tabs switch between the cameras, a list of alerts grouped by day, the
 timeline, and the pauses. A tap on an alert plays it in the video at the top.
+
+<img src="docs/images/phone.jpg" alt="The card on a phone: the video and its controls at the top, the camera tabs under them" width="300">
+
+The screenshots come from the [simulator](sim/README.md), with stock footage
+from Pexels.
 
 **The integration:** one phone notification per burst of person alerts in a
 zone. The phone updates that notification in place instead of alerting again.

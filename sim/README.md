@@ -51,6 +51,21 @@ browser cannot decode. It also rings the doorbell and starts or ends an alert.
 The profiles (Wired, Good Wi-Fi, Tablet Wi-Fi, Weak Wi-Fi, Mobile data) set
 several values together. Scripts use `POST /sim/control` and `window.sim`.
 
+## Screenshots
+
+The README screenshots in `docs/images/` come from the simulator in
+agent-browser: 1280x800 for the tablet, 390x844 at scale 2 for the phone,
+with the "Simulator" panel hidden. Headless Chrome reports the page as
+hidden, and the card stops the video of hidden pages. Before the
+screenshots, run this in the page, then tap a camera tile to restart the
+main view:
+
+```js
+Object.defineProperty(document, "hidden", { get: () => false });
+Object.defineProperty(document, "visibilityState", { get: () => "visible" });
+document.dispatchEvent(new Event("visibilitychange"));
+```
+
 ## Timings
 
 `sim/measure.py` runs the scenarios (switch cameras, rewind, open a clip, ring
