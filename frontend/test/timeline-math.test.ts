@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import {
   hoursBetween,
+  tickStep,
+  ticksBetween,
+  zoomToFit,
   localDay,
   localTime,
   offsetOf,
@@ -64,5 +67,32 @@ describe("hoursBetween", () => {
 describe("localDay", () => {
   test("names the local date of a time", () => {
     expect(localDay(localTime("2026-11-21", 23) + 3599)).toBe("2026-11-21");
+  });
+});
+
+describe("ticksBetween", () => {
+  test("marks every 5 minutes on whole 5 minutes, newest first", () => {
+    const newest = localTime("2026-11-21", 10) + 13 * 60 + 20;
+    expect(ticksBetween(newest, localTime("2026-11-21", 10), 300)).toEqual([
+      localTime("2026-11-21", 10) + 600,
+      localTime("2026-11-21", 10) + 300,
+      localTime("2026-11-21", 10),
+    ]);
+  });
+
+  test("a closer zoom gets closer marks", () => {
+    expect(tickStep(120)).toBe(3600);
+    expect(tickStep(960)).toBe(300);
+    expect(tickStep(14_400)).toBe(60);
+  });
+});
+
+describe("zoomToFit", () => {
+  const zooms = [30, 120, 480, 1920, 7200, 14_400];
+
+  test("a short clip gets the closest zoom, a long one a zoom at which it fits", () => {
+    expect(zoomToFit(zooms, 30, 250)).toBe(14_400);
+    expect(zoomToFit(zooms, 900, 250)).toBe(480);
+    expect(zoomToFit(zooms, 86_400, 250)).toBe(30);
   });
 });

@@ -66,9 +66,33 @@ export function timeAt(scale: Scale, offset: number): number {
 
 // The full hours between two times, newest first.
 export function hoursBetween(newest: number, oldest: number): number[] {
-  const hours: number[] = [];
+  return ticksBetween(newest, oldest, 3600);
+}
+
+// The local times on a step of whole minutes (an hour, 5 minutes) between
+// two times, newest first.
+export function ticksBetween(newest: number, oldest: number, stepSeconds: number): number[] {
+  const ticks: number[] = [];
   const first = new Date(newest * 1000);
-  first.setMinutes(0, 0, 0);
-  for (let time = first.getTime() / 1000; time >= oldest; time -= 3600) hours.push(time);
-  return hours;
+  const stepMinutes = Math.max(1, Math.round(stepSeconds / 60));
+  if (stepMinutes >= 60) first.setMinutes(0, 0, 0);
+  else first.setMinutes(Math.floor(first.getMinutes() / stepMinutes) * stepMinutes, 0, 0);
+  for (let time = first.getTime() / 1000; time >= oldest; time -= stepSeconds) ticks.push(time);
+  return ticks;
+}
+
+// The steps of the timeline's time marks, and the space they need.
+const TICK_STEPS = [60, 300, 600, 900, 1800, 3600];
+const TICK_MIN_PIXELS = 72;
+
+// The shortest step whose marks keep their space at this zoom.
+export function tickStep(pixelsPerHour: number): number {
+  return TICK_STEPS.find((step) => (step / 3600) * pixelsPerHour >= TICK_MIN_PIXELS) ?? 3600;
+}
+
+// The closest zoom (pixels per hour) at which `seconds` take at most
+// `pixels`.
+export function zoomToFit(zooms: number[], seconds: number, pixels: number): number {
+  const fitting = zooms.filter((zoom) => (seconds / 3600) * zoom <= pixels);
+  return fitting.at(-1) ?? zooms[0];
 }
