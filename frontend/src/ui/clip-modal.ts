@@ -9,7 +9,7 @@ import type { ControlAction } from "./player-controls";
 import { playVideo } from "./player-controls";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
-import { fileName, saveFrame, saveRecording, savedMessage } from "../save";
+import { type SavedClip, fileName, saveClip, saveFrame, savedClipMessage, savedPictureMessage, savingLabel } from "../save";
 import { track } from "../activity";
 import { ZoomPan } from "./zoom";
 import { defineElement } from "../define";
@@ -166,19 +166,23 @@ export class ClipModal extends LitElement {
         const name = fileName(this.cameraName, this.review.start_time + video.currentTime - 2, "jpg");
         void track(
           this,
-          { label: "Saving the picture", failure: "The picture was not saved", success: savedMessage("picture") },
+          { label: "Saving the picture", failure: "The picture was not saved", success: savedPictureMessage },
           () => saveFrame(video, name),
         );
         break;
       }
       case "save-clip":
         if (this.review.end_time !== null) {
-          const { camera, start_time: start, end_time: end } = this.review;
-          const name = fileName(this.cameraName, start, "mp4");
-          void track(
+          const source = { instanceId: this.instanceId, camera: this.review.camera, cameraName: this.cameraName };
+          const range = { start: this.review.start_time - 2, end: this.review.end_time + 2 };
+          void track<SavedClip>(
             this,
-            { label: "Downloading the clip", failure: "The clip was not saved", success: savedMessage("clip") },
-            (report) => saveRecording(this.hass, this.instanceId, camera, start - 2, end + 2, name, report),
+            {
+              label: savingLabel(source, range),
+              failure: "The clip was not saved",
+              success: (saved) => savedClipMessage(range, saved),
+            },
+            (report) => saveClip(this.hass, source, range, report),
           );
         }
         break;

@@ -1,6 +1,24 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 
 import { ACTIVITY_EVENT, ActivityStore, type ActivityRequest, track } from "./activity";
+import {
+  type ClipState,
+  ClipDrafts,
+  IDLE,
+  hasDraft,
+  latestEnd,
+  moveEdge,
+  nudge,
+  openAt,
+  openRange,
+  rangeOf,
+  record,
+  save,
+  saveFailed,
+  saved,
+  stop,
+} from "./clip";
+import { type SavedClip, saveClip, savedClipMessage, savingLabel } from "./save";
 import { type CastChoice, castingPlayers, getCastList, isCastReceiver } from "./api/cast";
 import { waitForHubConfig } from "./api/ha";
 import {
@@ -22,14 +40,17 @@ import "./ui/activity-layer";
 import "./ui/camera-grid";
 import "./ui/cast-dialog";
 import "./ui/cast-screen";
+import "./ui/clip-editor";
+import type { ClipEdit } from "./ui/clip-editor";
 import "./ui/clip-modal";
 import "./ui/clips-strip";
 import "./ui/doorbell-overlay";
-import type { MainView, PlaybackPosition } from "./ui/main-view";
+import type { ClipRequest, MainView, PlaybackPosition } from "./ui/main-view";
 import "./ui/main-view";
 import "./ui/pause-bar";
 import "./ui/tile-rail";
 import "./ui/vertical-timeline";
+import type { ClipEdgeMove, TimelineClip } from "./ui/vertical-timeline";
 import { type ViewAction, viewButtons } from "./ui/view-actions";
 import { NORMAL, PHONE_MAX_WIDTH, type Screen, type ViewMode, videoMode, viewModeAfterTurn } from "./view-mode";
 import { startDoorbellNavigator } from "./doorbell-navigator";
@@ -108,6 +129,8 @@ export class CameraHubCard extends LitElement {
     castChoice: { state: true },
     castLoading: { state: true },
     activityRevision: { state: true },
+    clipRevision: { state: true },
+    clipNow: { state: true },
   };
 
   declare hass: HomeAssistant;
@@ -134,6 +157,10 @@ export class CameraHubCard extends LitElement {
   declare castLoading: boolean;
   // Changes when an activity toast changes, so the card renders again.
   declare activityRevision: number;
+  // Changes when a camera's clip changes, so the card renders again.
+  declare clipRevision: number;
+  // The clock of running recordings (epoch seconds), each second.
+  declare clipNow: number;
   // The camera in the main view.
   declare selected: string | undefined;
   // Changes every SNAPSHOT_REFRESH_MS while the page is visible, so the
@@ -163,6 +190,12 @@ export class CameraHubCard extends LitElement {
   private shiftTimer?: ReturnType<typeof setInterval>;
   private readonly reviewStore = new ReviewStore();
   private readonly activities = new ActivityStore(() => this.activityRevision++);
+  // The clip of each camera, kept while the user looks at another camera.
+  private readonly drafts = new ClipDrafts(() => this.clipRevision++);
+  private clipTimer?: ReturnType<typeof setInterval>;
+  // Cameras whose recordings this device could not decode: their clips have
+  // no Preview.
+  private readonly undecodable = new Set<string>();
   private stopHeaderTracking = () => {};
   private readonly resizeObserver = new ResizeObserver(([entry]) => {
     this.phone = entry.contentRect.width < PHONE_MAX_WIDTH;
@@ -186,6 +219,8 @@ export class CameraHubCard extends LitElement {
     this.playbackPosition = null;
     this.castLoading = false;
     this.activityRevision = 0;
+    this.clipRevision = 0;
+    this.clipNow = Date.now() / 1000;
     // The work that the card's components start shows on this card only.
     this.addEventListener(ACTIVITY_EVENT, (event) => {
       event.stopPropagation();
@@ -212,7 +247,13 @@ export class CameraHubCard extends LitElement {
     this.addEventListener("timeline-toggle", () => (this.timelineOpen = !this.timelineOpen));
     this.addEventListener("playback-position", (event) => {
       this.playbackPosition = (event as CustomEvent<PlaybackPosition>).detail;
+      if (this.playbackPosition?.phase === "undecodable" && this.selected) this.undecodable.add(this.selected);
     });
+    this.addEventListener("clip-request", (event) => this.onClipRequest((event as CustomEvent<ClipRequest>).detail));
+    this.addEventListener("clip-edge", (event) => {
+      this.onClipEdge((event as CustomEvent<ClipEdgeMove & { still: boolean }>).detail);
+    });
+    this.addEventListener("clip-edit", (event) => this.onClipEdit((event as CustomEvent<ClipEdit>).detail));
     this.addEventListener("timeline-seek", (event) => {
       const time = (event as CustomEvent<number | null>).detail;
       const main = this.renderRoot.querySelector<MainView>("camera-hub-main-view");
@@ -308,6 +349,8 @@ export class CameraHubCard extends LitElement {
     this.view = NORMAL;
     clearInterval(this.snapshotTimer);
     clearInterval(this.shiftTimer);
+    clearInterval(this.clipTimer);
+    this.clipTimer = undefined;
     this.resizeObserver.disconnect();
     this.stopHeaderTracking();
     this.idle.stop();
@@ -421,6 +464,135 @@ export class CameraHubCard extends LitElement {
     this.gridOpen = false;
   }
 
+  // A camera change keeps the clip of the camera before; the toast says
+  // where it is.
+  override willUpdate(changed: Map<PropertyKey, unknown>): void {
+    const previous = changed.get("selected") as string | undefined;
+    if (!changed.has("selected") || !previous || previous === this.selected) return;
+    const state = this.drafts.get(previous);
+    if (state.phase !== "recording" && !hasDraft(state)) return;
+    const name = this.cameraById(previous)?.name ?? "the camera";
+    const what = state.phase === "recording" ? `The recording of ${name} goes on` : `The clip of ${name} is kept`;
+    this.activities.start("Clip").succeed(`${what}. Open ${name} to finish it.`);
+  }
+
+  // --- Clips --------------------------------------------------------------------
+
+  private cameraById(entityId: string | undefined): HubCamera | undefined {
+    if (this.load.state !== "ready" || !entityId) return undefined;
+    return this.load.config.cameras.find((camera) => camera.entity_id === entityId);
+  }
+
+  // The clock ticks while a recording runs or waits for Frigate.
+  private tickClips(): void {
+    this.clipNow = Date.now() / 1000;
+    if (!this.clipTimer && this.drafts.ticking) {
+      this.clipTimer = setInterval(() => {
+        this.clipNow = Date.now() / 1000;
+        const opened = this.drafts.tick(this.clipNow);
+        if (this.selected && opened.includes(this.selected)) this.showClipStart();
+        if (!this.drafts.ticking) {
+          clearInterval(this.clipTimer);
+          this.clipTimer = undefined;
+        }
+      }, 1000);
+    }
+  }
+
+  // The clip opened in the editor: the video shows its start.
+  private showClipStart(): void {
+    const range = rangeOf(this.drafts.get(this.selected ?? ""), this.clipNow);
+    if (range) this.mainView()?.showRecordingAt(range.start);
+  }
+
+  // The editor sits on the timeline: open it, and leave the video view.
+  private showEditor(): void {
+    if (this.view.mode === "video") this.setView(NORMAL);
+    if (this.phone) this.tab = "timeline";
+    else this.timelineOpen = true;
+  }
+
+  private onClipRequest(request: ClipRequest): void {
+    const camera = this.selected;
+    if (!camera) return;
+    const now = Date.now() / 1000;
+    if (request.action === "record") {
+      this.drafts.update(camera, (state) => record(state, now));
+    } else if (request.action === "stop") {
+      this.drafts.update(camera, (state) => stop(state, now));
+      this.showEditor();
+    } else {
+      const before = this.drafts.get(camera);
+      const after = this.drafts.update(camera, (state) =>
+        request.time === undefined ? state : openAt(state, request.time, now),
+      );
+      if (after.phase === "idle") return;
+      this.showEditor();
+      if (before !== after) this.showClipStart();
+    }
+    this.tickClips();
+  }
+
+  private onClipEdge(move: ClipEdgeMove & { still: boolean }): void {
+    const camera = this.selected;
+    if (!camera) return;
+    const next = this.drafts.update(camera, (state) => moveEdge(state, move.edge, move.time, latestEnd(Date.now() / 1000)));
+    const range = rangeOf(next, this.clipNow);
+    if (!range || next.phase !== "editing") return;
+    const main = this.mainView();
+    // The video area shows the handle's time: its still while the handle
+    // moves, then the video there (or the still, where it cannot play).
+    if (move.done) main?.showRecordingAt(range[move.edge]);
+    else if (move.still) main?.previewRecording(range[move.edge]);
+  }
+
+  private onClipEdit(edit: ClipEdit): void {
+    const camera = this.cameraById(this.selected);
+    if (!camera) return;
+    const id = camera.entity_id;
+    if (edit.action === "cancel") {
+      this.drafts.set(id, IDLE);
+    } else if (edit.action === "nudge") {
+      const next = this.drafts.update(id, (state) =>
+        nudge(state, edit.edge, edit.seconds, latestEnd(Date.now() / 1000)),
+      );
+      const range = rangeOf(next, this.clipNow);
+      if (range) this.mainView()?.showRecordingAt(range[edit.edge]);
+    } else if (edit.action === "preview") {
+      const range = rangeOf(this.drafts.get(id), this.clipNow);
+      if (range) this.mainView()?.previewClip(range.start, range.end);
+    } else {
+      void this.saveDraft(camera);
+    }
+  }
+
+  private async saveDraft(camera: HubCamera): Promise<void> {
+    const id = camera.entity_id;
+    const state = this.drafts.update(id, save);
+    if (state.phase !== "saving") return;
+    const range = state.range;
+    const source = { instanceId: camera.instance_id, camera: camera.frigate_name, cameraName: camera.name };
+    let failure: unknown;
+    const result = await track<SavedClip>(
+      this,
+      { label: savingLabel(source, range), failure: "The clip was not saved", success: (done) => savedClipMessage(range, done) },
+      (report) =>
+        saveClip(this.hass, source, range, report).catch((error: unknown) => {
+          failure = error;
+          throw error;
+        }),
+    );
+    if (!result) {
+      this.drafts.update(id, (current) => saveFailed(current, errorMessage(failure)));
+      return;
+    }
+    const message = savedClipMessage(range, result);
+    // The user closed the share sheet: the clip stays in the editor.
+    this.drafts.update(id, (current) =>
+      message ? saved(current, result.range, message) : current.phase === "saving" ? openRange(range) : current,
+    );
+  }
+
   private pinnedCameras(): HubCamera[] {
     return this.load.state === "ready" ? pinnedCameras(this.pinned, this.load.config.cameras) : [];
   }
@@ -510,6 +682,8 @@ export class CameraHubCard extends LitElement {
         .map((review) => review.camera),
     );
     const actions = this.viewActions(alerting.size > 0);
+    const clip: ClipState = main ? this.drafts.get(main.entity_id) : IDLE;
+    const clipRange = rangeOf(clip, this.clipNow);
     const mainView = gridShown
       ? html`<camera-hub-camera-grid
           .hass=${this.hass}
@@ -528,6 +702,8 @@ export class CameraHubCard extends LitElement {
           .timelineButton=${!this.phone && !video}
           .pinned=${main !== undefined && this.pinned.includes(main.entity_id)}
           .suspended=${ringing}
+          .clip=${clip}
+          .clipNow=${this.clipNow}
           >${actions}</camera-hub-main-view
         >`;
     const tiles = html`<camera-hub-tile-rail
@@ -539,11 +715,25 @@ export class CameraHubCard extends LitElement {
       .pinned=${this.pinned}
       .gridShown=${gridShown}
     ></camera-hub-tile-rail>`;
+    const timelineClip: TimelineClip | undefined = clipRange
+      ? { range: clipRange, editable: clip.phase === "editing" || clip.phase === "failed" }
+      : undefined;
+    const editor =
+      main && clip.phase !== "idle" && clip.phase !== "recording"
+        ? html`<camera-hub-clip-editor
+            .hass=${this.hass}
+            .camera=${main}
+            .clip=${clip}
+            .now=${this.clipNow}
+            .playable=${!this.undecodable.has(main.entity_id)}
+          ></camera-hub-clip-editor>`
+        : nothing;
     const timeline = main
-      ? html`<camera-hub-vertical-timeline
+      ? html`${editor}<camera-hub-vertical-timeline
           .hass=${this.hass}
           .camera=${main}
           .position=${this.playbackPosition}
+          .clip=${timelineClip}
         ></camera-hub-vertical-timeline>`
       : nothing;
     const pause = html`<camera-hub-pause-bar
@@ -776,7 +966,7 @@ export class CameraHubCard extends LitElement {
   ) {
     let side: TemplateResult | typeof nothing = nothing;
     if (this.timelineOpen) {
-      side = html`<div class="side">
+      side = html`<div class="side ${hasDraft(this.drafts.get(main?.entity_id ?? "")) ? "editing" : ""}">
         <div class="side-head">
           <span>Timeline · ${main?.name ?? ""}</span>
           <button class="pill-button" @click=${() => (this.timelineOpen = false)}>
@@ -966,6 +1156,10 @@ export class CameraHubCard extends LitElement {
         gap: 10px;
         min-width: 0;
         --ch-timeline-height: calc(100dvh - var(--ch-header) - 140px);
+      }
+      /* The clip editor above the timeline takes about 190 px. */
+      .side.editing {
+        --ch-timeline-height: calc(100dvh - var(--ch-header) - 330px);
       }
       .side-head {
         display: flex;

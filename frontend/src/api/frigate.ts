@@ -50,6 +50,26 @@ export async function getRecordingsSummary(
   return typeof result === "string" ? (JSON.parse(result) as FrigateRecordingDay[]) : result;
 }
 
+// The recording segments of a camera between two times (epoch seconds), as
+// Frigate's /api/<camera>/recordings gives them. Each is about 10 s long.
+export async function getRecordingSegments(
+  hass: HomeAssistant,
+  instanceId: string,
+  camera: string,
+  after: number,
+  before: number,
+): Promise<Array<{ start: number; end: number }>> {
+  const result = await hass.callWS<string | Array<{ start_time: number; end_time: number }>>({
+    type: "frigate/recordings/get",
+    instance_id: instanceId,
+    camera,
+    after: Math.floor(after),
+    before: Math.ceil(before),
+  });
+  const segments = typeof result === "string" ? (JSON.parse(result) as Array<{ start_time: number; end_time: number }>) : result;
+  return segments.map((segment) => ({ start: segment.start_time, end: segment.end_time }));
+}
+
 // All reviews (alerts and detections) of one camera between two times.
 export async function getCameraReviews(
   hass: HomeAssistant,

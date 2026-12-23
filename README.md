@@ -34,11 +34,31 @@ notifications for Frigate's person alerts.
   in the clip player and on the doorbell screen.
 - Save a picture of the frame on screen, at the camera's full resolution.
   A phone opens the share sheet; other devices download a JPEG.
-- Record a clip from the live view: tap the record button to start and to
-  stop (at most 30 minutes). Frigate needs about 15 seconds to write the last
-  part, then the clip downloads as an MP4. In rewind and in the clip player,
-  the download button saves a clip of 30 seconds to 15 minutes from the play
-  position, or the alert's clip.
+- Clips: record one from the live view, or cut one from a recording. The
+  record button starts a recording and shows its length; tap it again to
+  stop. A recording stops by itself at 15 minutes, the longest clip, and
+  warns in its last minute. Frigate then needs about 15 seconds to write the
+  last part; the clip editor shows a countdown and then opens on the
+  timeline. In rewind, the scissors button opens the editor with 30 seconds
+  around the play position (10 before, 20 after).
+- The clip editor shows the clip as a range on the timeline, with a Start
+  and an End handle to drag. While a handle moves, the video shows the still
+  of the recording at its time; when it is let go, the video goes there (a
+  device that cannot decode the recording keeps the still). The editor shows
+  the start, the end and the length, has buttons that move each handle by
+  5 seconds, Preview (plays the clip, where the device can play it), Save and
+  Cancel. A clip is 5 seconds to 15 minutes long and ends 15 seconds before
+  live at the latest. The editor says which parts of the range Frigate has
+  no recording of; Save saves the recorded part, and fails with a clear
+  message when there is none. Each camera keeps its own clip: a camera
+  change or the record button does not drop a clip that is not saved.
+- Saving a clip: in the Home Assistant app and on a computer, the browser
+  downloads the signed link itself (the app's download manager shows the
+  progress), and the toast says "Download started". A phone's browser that
+  can share videos downloads clips of up to about 3 minutes into memory,
+  with their progress, and opens the share sheet; longer clips download as
+  links. The clip player's download button saves the alert's clip the same
+  way.
 - Pin cameras with the pin button on a tile or under the video. Two or more
   pinned cameras play together in a grid, each on its detect stream unless
   its cell is wider than 960 px. A tap on a cell shows that camera alone;
@@ -216,6 +236,15 @@ integration's proxy in Home Assistant, so it also works away from home.
   from Frigate's recording snapshot through Camera Hub's own proxy
   (`/api/camera_hub/recording_still/...`), as the Frigate integration has no
   proxy for it.
+- **Saved clips:** Frigate cuts the MP4 from its recordings
+  (`/api/frigate/<instance>/recording/<camera>/start/<s>/end/<e>`, signed).
+  Before that, the Frigate integration's `frigate/recordings/get` lists the
+  recording segments of the range, a small request, so a range without
+  recording fails at once. The Home Assistant app is told apart by the
+  `Home Assistant/<version>` that it adds to the user agent; its Android
+  WebView hands an http link to the system's download manager, but reads a
+  `blob:` link into memory, which a long clip on the wall tablet would not
+  survive.
 - **Streams a device cannot decode:** after two decode failures of a stream,
   the device plays the camera's detect stream and remembers that for 7 days,
   so it does not try the main stream again at each start.

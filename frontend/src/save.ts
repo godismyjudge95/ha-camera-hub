@@ -1,8 +1,10 @@
 // Saving a still of a video frame, or a part of a camera's recording, to
 // the device.
 
+import { getRecordingSegments } from "./api/frigate";
 import { signedUrls } from "./api/signed-urls";
 import type { Progress } from "./activity";
+import { type ClipRange, duration, lengthLabel, recordedPart } from "./clip";
 import type { HomeAssistant } from "./ha-types";
 
 // Frigate cuts an MP4 from its recordings for this time range; the Frigate
@@ -36,8 +38,10 @@ function download(href: string, name: string): void {
   link.remove();
 }
 
-// How a file was saved. "cancelled": the user closed the share sheet.
-export type SaveResult = "shared" | "downloaded" | "cancelled";
+// How a file was saved. "started": the browser (or the Home Assistant app's
+// download manager) downloads it and shows its progress. "cancelled": the
+// user closed the share sheet.
+export type SaveResult = "shared" | "downloaded" | "started" | "cancelled";
 
 // A phone gets the share sheet (save to photos, send in a message); other
 // devices, and a phone whose share sheet refuses (for example after a long
@@ -106,22 +110,118 @@ export async function fetchMedia(
   return new Blob(chunks as BlobPart[], { type });
 }
 
-// Saves the recording between two times as an MP4. The link is signed, so
-// the request needs no login header.
-export async function saveRecording(
-  hass: HomeAssistant,
-  instanceId: string,
-  camera: string,
-  start: number,
-  end: number,
-  name: string,
-  onProgress?: (progress: Progress) => void,
-): Promise<SaveResult> {
-  const url = await signedUrls.get(hass, recordingClipPath(instanceId, camera, start, end));
-  return saveBlob(await fetchMedia(url, "video/mp4", onProgress), name);
+// --- Clips ------------------------------------------------------------------
+
+// How a clip gets to the device.
+// - "link": the browser downloads the signed link itself. In the Home
+//   Assistant app the system's download manager does it, with its progress
+//   in the notifications, and the clip never sits in the page's memory (the
+//   app would read a blob: link into memory a second time).
+// - "share": the card downloads the clip into memory, with its progress, and
+//   opens the share sheet (save to photos, send in a message). Only for a
+//   phone's browser, and a clip small enough for its memory.
+export type ClipSavePath = "link" | "share";
+
+export interface SaveDevice {
+  userAgent: string;
+  // A touch screen: a phone or a tablet.
+  coarsePointer: boolean;
+  // The browser shares video files.
+  canShareFiles: boolean;
 }
 
-// The toast after a save; none when the user closed the share sheet.
-export function savedMessage(what: "picture" | "clip"): (result: SaveResult) => string | undefined {
-  return (result) => (result === "cancelled" ? undefined : `The ${what} is saved`);
+// A camera's main stream is up to about 4 Mbit/s.
+const BYTES_PER_SECOND = 500_000;
+// The largest clip the "share" path holds in memory: about 3 minutes.
+export const SHARE_MAX_BYTES = 100_000_000;
+
+export function estimatedBytes(seconds: number): number {
+  return seconds * BYTES_PER_SECOND;
+}
+
+// The Home Assistant app adds "Home Assistant/<version> (...)" to the
+// WebView's user agent (Android: HomeAssistantApis.USER_AGENT_STRING; iOS:
+// HomeAssistantAPI.userAgent).
+export function isHomeAssistantApp(userAgent: string): boolean {
+  return userAgent.includes("Home Assistant/");
+}
+
+export function clipSavePath(device: SaveDevice, seconds: number): ClipSavePath {
+  if (isHomeAssistantApp(device.userAgent)) return "link";
+  if (!device.coarsePointer || !device.canShareFiles) return "link";
+  return estimatedBytes(seconds) <= SHARE_MAX_BYTES ? "share" : "link";
+}
+
+export function currentDevice(): SaveDevice {
+  const probe = new File([new Uint8Array(1)], "clip.mp4", { type: "video/mp4" });
+  return {
+    userAgent: navigator.userAgent,
+    coarsePointer: matchMedia("(pointer: coarse)").matches,
+    canShareFiles: Boolean(navigator.canShare?.({ files: [probe] })),
+  };
+}
+
+export interface ClipSource {
+  instanceId: string;
+  // Frigate's name of the camera.
+  camera: string;
+  // The name the user knows.
+  cameraName: string;
+}
+
+export interface SavedClip {
+  result: SaveResult;
+  // The part that was saved: the recorded part of the range asked for.
+  range: ClipRange;
+}
+
+function clock(time: number): string {
+  return new Date(time * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+}
+
+// "Saving 1:30 clip of Nursery".
+export function savingLabel(source: ClipSource, range: ClipRange): string {
+  return `Saving ${lengthLabel(duration(range))} clip of ${source.cameraName}`;
+}
+
+// Saves the recording of `range` as an MP4. Frigate's list of recording
+// segments (a small request) says first whether the range has any
+// recording; the clip then starts and ends where the recording does. The
+// link is signed, so its request needs no login header.
+export async function saveClip(
+  hass: HomeAssistant,
+  source: ClipSource,
+  range: ClipRange,
+  onProgress?: (progress: Progress) => void,
+  device: SaveDevice = currentDevice(),
+): Promise<SavedClip> {
+  const segments = await getRecordingSegments(hass, source.instanceId, source.camera, range.start, range.end);
+  const part = recordedPart(range, segments);
+  if (!part) {
+    throw new Error(
+      `Frigate has no recording of ${source.cameraName} from ${clock(range.start)} to ${clock(range.end)}`,
+    );
+  }
+  const url = await signedUrls.get(hass, recordingClipPath(source.instanceId, source.camera, part.start, part.end));
+  const name = fileName(source.cameraName, part.start, "mp4");
+  if (clipSavePath(device, duration(part)) === "link") {
+    download(url, name);
+    return { result: "started", range: part };
+  }
+  return { result: await saveBlob(await fetchMedia(url, "video/mp4", onProgress), name), range: part };
+}
+
+// The toast after a clip is saved; none when the user closed the share
+// sheet. It says when the recording covers only a part of the range.
+export function savedClipMessage(asked: ClipRange, saved: SavedClip): string | undefined {
+  if (saved.result === "cancelled") return undefined;
+  const done = saved.result === "started" ? "Download started" : "The clip is saved";
+  const cut = duration(asked) - duration(saved.range) > 2;
+  return cut ? `${done}: ${lengthLabel(duration(saved.range))}, the recorded part` : done;
+}
+
+// The toast after a picture is saved; none when the user closed the share
+// sheet.
+export function savedPictureMessage(result: SaveResult): string | undefined {
+  return result === "cancelled" ? undefined : "The picture is saved";
 }

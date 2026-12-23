@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 
 import { cachedDayReviews, cachedRecordingsSummary } from "../recordings-cache";
+import type { ClipEdge, ClipRange } from "../clip";
 import type { HomeAssistant, HubCamera } from "../ha-types";
 import { type Review, reviewLabel } from "../reviews";
 import type { PlaybackPosition } from "./main-view";
@@ -10,13 +11,15 @@ import { logger } from "../log";
 import {
   type RecordingDay,
   type Scale,
-  hoursBetween,
   localDay,
   localTime,
   offsetOf,
   parseRecordingSummary,
   recordedRanges,
+  tickStep,
+  ticksBetween,
   timeAt,
+  zoomToFit,
 } from "../timeline-math";
 import { defineElement } from "../define";
 
@@ -24,10 +27,15 @@ const log = logger("timeline");
 
 // Space above "now" at the top of the timeline.
 const TOP = 28;
-const ZOOMS = [30, 60, 120, 240, 480];
+// Pixels per hour. The finest shows 4 px per second, so the handles of a
+// clip of a few seconds can be told apart.
+const ZOOMS = [30, 60, 120, 240, 480, 960, 1920, 3840, 7200, 14_400];
 const DEFAULT_ZOOM = 120;
 // While the user drags the play line, the video follows at most this often.
 const SCRUB_INTERVAL_MS = 250;
+// A clip opened in the editor takes at most this share of the timeline's
+// height.
+const CLIP_SHARE = 0.5;
 // Times this close to now count as live.
 const LIVE_SECONDS = 20;
 // Extra pixels drawn above and below the visible part.
@@ -45,17 +53,36 @@ const EDGE_STEP = 14;
 //   `timeline-seek` when it is let go.
 // The play line sits at the playing time and moves with it. The timeline
 // scrolls to keep it in view, until the user scrolls away to browse.
+//
+// A clip shows as a shaded range. While the clip editor is open, its Start
+// and End handles drag (`clip-edge` while they move and when they are let
+// go), and the timeline zooms in to show the clip large.
+
+// The clip on the timeline. `editable`: the handles show.
+export interface TimelineClip {
+  range: ClipRange;
+  editable: boolean;
+}
+
+export interface ClipEdgeMove {
+  edge: ClipEdge;
+  time: number;
+  // The handle was let go.
+  done: boolean;
+}
 export class VerticalTimeline extends LitElement {
   static override properties = {
     hass: { attribute: false },
     camera: { attribute: false },
     position: { attribute: false },
+    clip: { attribute: false },
     days: { state: true },
     reviews: { state: true },
     pixelsPerHour: { state: true },
     now: { state: true },
     view: { state: true },
     dragTime: { state: true },
+    edgeDrag: { state: true },
     visibleDay: { state: true },
     summaryError: { state: true },
     failedDays: { state: true },
@@ -67,6 +94,9 @@ export class VerticalTimeline extends LitElement {
   // The time the main view shows and how far it is, or null when the
   // camera is live.
   declare position: PlaybackPosition;
+  declare clip: TimelineClip | undefined;
+  // The clip handle that the user drags.
+  declare edgeDrag: ClipEdge | undefined;
   declare days: RecordingDay[];
   // Reviews by local day, loaded as days come into view.
   declare reviews: Map<string, Review[]>;
@@ -95,6 +125,9 @@ export class VerticalTimeline extends LitElement {
   // Sends the last position of a drag that paused inside the interval.
   private scrubTimer?: ReturnType<typeof setTimeout>;
   private clockTimer?: ReturnType<typeof setInterval>;
+  private lastEdgeMove = 0;
+  private edgeTimer?: ReturnType<typeof setTimeout>;
+  private pendingEdge?: ClipEdgeMove;
 
   constructor() {
     super();
@@ -174,6 +207,21 @@ export class VerticalTimeline extends LitElement {
       this.follow();
     }
     if (changed.has("view") || changed.has("days")) this.loadVisibleReviews();
+    const before = changed.get("clip") as TimelineClip | undefined;
+    if (changed.has("clip") && this.clip?.editable && !before?.editable) void this.showClip();
+  }
+
+  // Zooms so the clip is large, with room around it, and scrolls to it.
+  private async showClip(): Promise<void> {
+    const viewport = this.viewport;
+    const clip = this.clip;
+    if (!viewport || !clip) return;
+    const seconds = Math.max(1, clip.range.end - clip.range.start);
+    this.pixelsPerHour = zoomToFit(ZOOMS, seconds, viewport.clientHeight * CLIP_SHARE);
+    await this.updateComplete;
+    this.browsing = true;
+    const middle = (clip.range.start + clip.range.end) / 2;
+    this.scrollToY(this.y(middle) - viewport.clientHeight / 2);
   }
 
   override firstUpdated(): void {
@@ -355,6 +403,86 @@ export class VerticalTimeline extends LitElement {
     this.seek(time);
   }
 
+  // --- Clip handles ---------------------------------------------------------------
+
+  private onEdgeStart(event: PointerEvent, edge: ClipEdge): void {
+    event.preventDefault();
+    event.stopPropagation();
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    this.edgeDrag = edge;
+  }
+
+  private onEdgeMove(event: PointerEvent): void {
+    const edge = this.edgeDrag;
+    if (!edge) return;
+    const viewport = this.viewport!;
+    const box = viewport.getBoundingClientRect();
+    if (event.clientY < box.top + EDGE) viewport.scrollTop -= EDGE_STEP;
+    else if (event.clientY > box.bottom - EDGE) viewport.scrollTop += EDGE_STEP;
+    // The handle's line is at the grab area's edge next to the range.
+    this.pendingEdge = { edge, time: Math.round(this.timeAtY(this.contentY(event))), done: false };
+    // The clip moves at once; the still of the video follows at most every
+    // SCRUB_INTERVAL_MS.
+    this.sendEdge(this.pendingEdge, false);
+    clearTimeout(this.edgeTimer);
+    const wait = this.lastEdgeMove + SCRUB_INTERVAL_MS - Date.now();
+    if (wait > 0) this.edgeTimer = setTimeout(() => this.flushEdge(), wait);
+    else this.flushEdge();
+  }
+
+  private flushEdge(): void {
+    if (!this.pendingEdge) return;
+    this.lastEdgeMove = Date.now();
+    this.sendEdge(this.pendingEdge, true);
+  }
+
+  private onEdgeEnd(): void {
+    const edge = this.edgeDrag;
+    if (!edge) return;
+    clearTimeout(this.edgeTimer);
+    this.edgeDrag = undefined;
+    const time = this.pendingEdge?.time ?? this.clip?.range[edge];
+    this.pendingEdge = undefined;
+    if (time !== undefined) this.sendEdge({ edge, time, done: true }, true);
+  }
+
+  // `still`: the main view shows the still of the time too.
+  private sendEdge(move: ClipEdgeMove, still: boolean): void {
+    this.dispatchEvent(
+      new CustomEvent("clip-edge", { detail: { ...move, still }, bubbles: true, composed: true }),
+    );
+  }
+
+  private renderClip(y: (time: number) => number) {
+    const clip = this.clip;
+    if (!clip) return nothing;
+    const top = y(clip.range.end);
+    const bottom = y(clip.range.start);
+    const handle = (edge: ClipEdge, label: string) =>
+      html`<div
+        class="clip-handle ${edge} ${this.edgeDrag === edge ? "dragging" : ""}"
+        style="top: ${edge === "end" ? top : bottom}px"
+        role="slider"
+        aria-label=${`${label} of the clip`}
+        aria-valuetext=${this.clock(clip.range[edge], true)}
+        @pointerdown=${(event: PointerEvent) => this.onEdgeStart(event, edge)}
+        @pointermove=${this.onEdgeMove}
+        @pointerup=${this.onEdgeEnd}
+        @pointercancel=${this.onEdgeEnd}
+        @click=${(event: Event) => event.stopPropagation()}
+      >
+        <span class="clip-pill"><ha-icon icon="mdi:drag-horizontal"></ha-icon>${label} ${this.clock(
+            clip.range[edge],
+            true,
+          )}</span>
+      </div>`;
+    return html`<div class="clip-range ${clip.editable ? "editable" : ""}" style="top: ${top}px; height: ${Math.max(
+        2,
+        bottom - top,
+      )}px"></div>
+      ${clip.editable ? html`${handle("end", "End")}${handle("start", "Start")}` : nothing}`;
+  }
+
   // Scrolls to the newest recording of a day. It does not change what plays.
   private showDay(day: RecordingDay): void {
     const latest = day.hours.length ? localTime(day.day, day.hours.at(-1)! + 1) : localTime(day.day) + 86_399;
@@ -408,7 +536,11 @@ export class VerticalTimeline extends LitElement {
     const ranges = recordedRanges(this.days).filter(
       ([start, end]) => end >= visibleOldest && start <= visibleNewest,
     );
-    const hours = hoursBetween(Math.min(visibleNewest, this.now), Math.max(visibleOldest, this.oldest));
+    const hours = ticksBetween(
+      Math.min(visibleNewest, this.now),
+      Math.max(visibleOldest, this.oldest),
+      tickStep(this.pixelsPerHour),
+    );
     const reviews = [...this.reviews.values()]
       .flat()
       .filter((review) => (review.end_time ?? this.now) >= visibleOldest && review.start_time <= visibleNewest);
@@ -465,6 +597,7 @@ export class VerticalTimeline extends LitElement {
                 @click=${(event: Event) => this.onMarkTap(event, review)}
               ></button>`;
             })}
+            ${this.renderClip(y)}
             <div
               class="playhead ${this.dragTime !== null ? "dragging" : ""}"
               style="top: ${line}px"
@@ -669,6 +802,63 @@ export class VerticalTimeline extends LitElement {
         --mdc-icon-size: 18px;
       }
       .playhead.dragging .pill {
+        transform: scale(1.08);
+      }
+      /* The clip: a shaded range, and in the editor a handle at each end. The
+         End handle's grab area is above its line and the Start handle's
+         below, so a short clip keeps both apart. */
+      .clip-range {
+        position: absolute;
+        left: 64px;
+        right: 4px;
+        z-index: 1;
+        background: rgba(255, 176, 32, 0.28);
+        border-radius: 3px;
+        pointer-events: none;
+      }
+      /* The ends of the range are the handles' lines, under the play line. */
+      .clip-range.editable {
+        box-sizing: border-box;
+        min-height: 6px;
+        background: rgba(255, 176, 32, 0.35);
+        border-block: 3px solid var(--ch-amber);
+      }
+      .clip-handle {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 44px;
+        z-index: 3;
+        cursor: ns-resize;
+        touch-action: none;
+      }
+      .clip-handle.end {
+        margin-top: -44px;
+      }
+      .clip-pill {
+        position: absolute;
+        left: 8px;
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding: 4px 10px 4px 4px;
+        border-radius: 999px;
+        background: var(--ch-amber);
+        color: #000;
+        font-size: 12px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+        --mdc-icon-size: 18px;
+      }
+      .clip-handle.end .clip-pill {
+        bottom: 6px;
+      }
+      .clip-handle.start .clip-pill {
+        top: 6px;
+      }
+      .clip-handle.dragging .clip-pill {
         transform: scale(1.08);
       }
       .state {

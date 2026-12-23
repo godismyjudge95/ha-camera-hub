@@ -10,13 +10,14 @@ import { VodPlayer, type VodFailure, type VodState } from "../player/vod-player"
 import { recordingPlaylistPath } from "../reviews";
 import { type Seek, chosen, failed, frameShown, previewing, showsStill, stalled, videoAt } from "../seek";
 import { spinnerStyles, tokens } from "../styles";
-import type { ControlAction, TalkState } from "./player-controls";
+import type { ClipButton, ControlAction, TalkState } from "./player-controls";
 import { playVideo } from "./player-controls";
 import "./ptz-pad";
 import "./talk-banner";
 import { errorMessage } from "../errors";
 import { logger } from "../log";
-import { fileName, saveFrame, saveRecording, savedMessage } from "../save";
+import { fileName, saveFrame, savedPictureMessage } from "../save";
+import { type ClipState, IDLE, RECORDING_DELAY_SECONDS, hasDraft, lengthLabel, stopsIn } from "../clip";
 import { track } from "../activity";
 import { NO_ZOOM, ZoomPan, type ZoomState } from "./zoom";
 import { defineElement } from "../define";
@@ -30,25 +31,8 @@ const CONTROLS_HIDE_MS = 4000;
 // the same links again, so a download started early (a touch on the
 // timeline) is used, and Frigate's slow playlist is not asked for again.
 const PLAYBACK_WINDOW_SECONDS = 30 * 60;
-// Frigate writes recording segments with a short delay, so playback stays
-// this far behind now.
-const RECORDING_DELAY_SECONDS = 15;
-// A manual recording stops by itself after this long.
-const MAX_RECORD_SECONDS = 30 * 60;
-// Clip lengths to save from the playback position.
-const SAVE_LENGTHS = [
-  { seconds: 30, label: "30 s" },
-  { seconds: 60, label: "1 min" },
-  { seconds: 300, label: "5 min" },
-  { seconds: 900, label: "15 min" },
-];
-
-// A manual recording: running (no end yet) or stopped and waiting until
-// Frigate has written its last part.
-interface ManualRecording {
-  start: number;
-  end?: number;
-}
+// What the main view asks the card to do with the camera's clip.
+export type ClipRequest = { action: "record" } | { action: "stop" } | { action: "edit"; time?: number };
 
 interface Playback {
   // Epoch seconds of the loaded recording.
@@ -113,9 +97,8 @@ export class MainView extends LitElement {
     ptzOpen: { state: true },
     suspended: { attribute: false },
     zoom: { state: true },
-    recording: { state: true },
-    now: { state: true },
-    savePanelOpen: { state: true },
+    clip: { attribute: false },
+    clipNow: { attribute: false },
   };
 
   declare hass: HomeAssistant;
@@ -149,11 +132,10 @@ export class MainView extends LitElement {
   // video stops, so a slow device decodes one stream only.
   declare suspended: boolean;
   declare zoom: ZoomState;
-  declare recording: ManualRecording | undefined;
-  // Ticks each second while a manual recording runs or waits.
-  declare now: number;
-  // The panel to save a clip from the playback position is open.
-  declare savePanelOpen: boolean;
+  // The clip of this camera (see clip.ts); the card owns it.
+  declare clip: ClipState;
+  // The card's clock while a recording runs (epoch seconds).
+  declare clipNow: number;
 
   private readonly talk = new Talk(
     () => this.hass,
@@ -166,7 +148,10 @@ export class MainView extends LitElement {
   private target: 0 | 1 = 0;
   private hideTimer?: ReturnType<typeof setTimeout>;
   private zoomPan?: ZoomPan;
-  private recordTimer?: ReturnType<typeof setInterval>;
+  // A preview of the clip stops at this time.
+  private previewEnd?: number;
+  // The video pauses at its first frame: a clip handle shows its time.
+  private pauseOnFrame = false;
   // Cameras whose recordings this device could not decode, and why. Their
   // recordings show as stills; the video is not downloaded again.
   private readonly undecodable = new Map<string, string>();
@@ -192,8 +177,8 @@ export class MainView extends LitElement {
     this.ptzOpen = false;
     this.suspended = false;
     this.zoom = NO_ZOOM;
-    this.now = Date.now() / 1000;
-    this.savePanelOpen = false;
+    this.clip = IDLE;
+    this.clipNow = Date.now() / 1000;
   }
 
   private readonly onVisibilityChange = () => {
@@ -227,7 +212,6 @@ export class MainView extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     clearTimeout(this.hideTimer);
-    clearInterval(this.recordTimer);
     this.stopLive();
     this.closeVod();
     this.playback = undefined;
@@ -247,6 +231,10 @@ export class MainView extends LitElement {
     const vod = this.vodVideo!;
     vod.addEventListener("timeupdate", () => {
       if (this.seek && this.playback) this.setSeek(videoAt(this.seek, this.playback.windowStart + vod.currentTime));
+      if (this.previewEnd !== undefined && this.seek?.phase === "playing" && this.seek.time >= this.previewEnd) {
+        this.previewEnd = undefined;
+        vod.pause();
+      }
     });
     // The first frame at the chosen time ends the loading; a stall or a
     // seek waits again.
@@ -275,13 +263,9 @@ export class MainView extends LitElement {
       if (this.playback) this.goLive();
       else if (!this.suspended) this.switchCamera();
       this.ptzOpen = false;
-      this.savePanelOpen = false;
       this.zoomPan?.reset();
       this.talk.close();
       this.talkUpdate = { phase: "idle", level: 0 };
-      // A manual recording belongs to its camera.
-      this.stopRecordingTimer();
-      this.recording = undefined;
     }
     if (changed.has("suspended") && changed.get("suspended") !== undefined) {
       if (this.suspended) this.stopLive();
@@ -304,7 +288,7 @@ export class MainView extends LitElement {
       const needed =
         this.timelineOpen ||
         this.ptzOpen ||
-        this.savePanelOpen ||
+        this.clip.phase === "recording" ||
         this.talkUpdate.phase !== "idle" ||
         (this.playback && this.paused);
       if (!needed) this.controlsVisible = false;
@@ -434,6 +418,10 @@ export class MainView extends LitElement {
     if (!this.seek || !this.playback || !this.vod || !video) return;
     if (video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
     this.setSeek(frameShown(this.seek, this.playback.windowStart + video.currentTime));
+    if (this.pauseOnFrame && this.seek?.phase === "playing") {
+      this.pauseOnFrame = false;
+      video.pause();
+    }
   }
 
   private setSeek(seek: Seek | undefined): void {
@@ -509,7 +497,28 @@ export class MainView extends LitElement {
 
   // Plays the camera's recording from `time` (epoch seconds).
   playRecording(time: number): void {
+    this.previewEnd = undefined;
+    this.pauseOnFrame = false;
     this.rewindTo(time);
+  }
+
+  // Shows the recording at `time` and stays there: a clip handle's time.
+  // A device that cannot decode the recording shows its still.
+  showRecordingAt(time: number): void {
+    this.previewEnd = undefined;
+    this.pauseOnFrame = true;
+    this.rewindTo(time);
+    // A seek in the loaded video shows a frame without a new "playing".
+    this.vodVideo?.pause();
+  }
+
+  // Plays the clip from its start and stops at its end.
+  previewClip(start: number, end: number): void {
+    this.pauseOnFrame = false;
+    this.rewindTo(start);
+    this.previewEnd = end;
+    const video = this.vodVideo;
+    if (video?.paused && this.vod) void playVideo(this, video);
   }
 
   // Shows the still of `time` while the user drags the timeline's play
@@ -537,7 +546,8 @@ export class MainView extends LitElement {
 
   goLive(): void {
     this.closeVod();
-    this.savePanelOpen = false;
+    this.previewEnd = undefined;
+    this.pauseOnFrame = false;
     if (this.playback) this.zoomPan?.reset();
     this.playback = undefined;
     this.setSeek(undefined);
@@ -613,10 +623,13 @@ export class MainView extends LitElement {
         void this.saveStill();
         break;
       case "record":
-        this.toggleRecording();
+        this.requestClip({ action: "record" });
         break;
-      case "save-clip":
-        this.savePanelOpen = !this.savePanelOpen;
+      case "stop-recording":
+        this.requestClip({ action: "stop" });
+        break;
+      case "edit-clip":
+        this.requestClip({ action: "edit", time: this.playback && this.seek ? this.seek.time : undefined });
         break;
     }
   }
@@ -637,103 +650,39 @@ export class MainView extends LitElement {
     const name = fileName(camera.name, this.shownTime(), "jpg");
     await track(
       this,
-      { label: "Saving the picture", failure: "The picture was not saved", success: savedMessage("picture") },
+      { label: "Saving the picture", failure: "The picture was not saved", success: savedPictureMessage },
       () => saveFrame(video, name),
     );
   }
 
-  private async saveClip(start: number, end: number): Promise<void> {
-    const camera = this.camera;
-    if (!camera) return;
-    const name = fileName(camera.name, start, "mp4");
-    await track(
-      this,
-      { label: "Downloading the clip", failure: "The clip was not saved", success: savedMessage("clip") },
-      (report) => saveRecording(this.hass, camera.instance_id, camera.frigate_name, start, end, name, report),
-    );
+  private requestClip(request: ClipRequest): void {
+    this.dispatchEvent(new CustomEvent("clip-request", { detail: request, bubbles: true, composed: true }));
   }
 
-  private saveFromPosition(seconds: number): void {
-    const playback = this.playback;
-    if (!playback) return;
-    const start = this.shownTime();
-    const end = Math.min(start + seconds, Date.now() / 1000 - RECORDING_DELAY_SECONDS);
-    this.savePanelOpen = false;
-    void this.saveClip(start, end);
-  }
-
-  private toggleRecording(): void {
-    const recording = this.recording;
-    if (recording && recording.end === undefined) {
-      this.recording = { start: recording.start, end: Date.now() / 1000 };
-    } else {
-      this.recording = { start: Date.now() / 1000 };
+  // The clip button: record, stop with the recording's length, or open the
+  // clip that is not saved.
+  private clipButton(): ClipButton {
+    const clip = this.clip;
+    if (clip.phase === "recording") {
+      return {
+        kind: "stop",
+        elapsed: lengthLabel(this.clipNow - clip.start),
+        warning: stopsIn(clip, this.clipNow) !== undefined,
+      };
     }
-    this.now = Date.now() / 1000;
-    clearInterval(this.recordTimer);
-    this.recordTimer = setInterval(() => this.tickRecording(), 1000);
+    return hasDraft(clip) ? { kind: "edit" } : { kind: "record" };
   }
 
-  private tickRecording(): void {
-    this.now = Date.now() / 1000;
-    const recording = this.recording;
-    if (recording && recording.end === undefined && this.now - recording.start >= MAX_RECORD_SECONDS) {
-      this.recording = { start: recording.start, end: this.now };
-    }
-    // Ready: the timer is not needed until the next recording.
-    if (recording?.end !== undefined && this.now >= recording.end + RECORDING_DELAY_SECONDS) {
-      this.stopRecordingTimer();
-    }
-  }
-
-  private stopRecordingTimer(): void {
-    clearInterval(this.recordTimer);
-    this.recordTimer = undefined;
-  }
-
+  // A running recording shows on the video, also when the controls hide,
+  // and warns in its last minute that it stops by itself.
   private renderRecording() {
-    const recording = this.recording;
-    if (!recording) return nothing;
-    const length = (end: number) => {
-      const seconds = Math.max(0, Math.round(end - recording.start));
-      return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-    };
-    if (recording.end === undefined) {
-      return html`<div class="recording-banner" data-no-zoom>
-        <span class="rec-dot"></span>Recording ${length(this.now)}
-        <button class="banner-button" @click=${() => this.toggleRecording()}>Stop</button>
-      </div>`;
-    }
-    const wait = Math.ceil(recording.end + RECORDING_DELAY_SECONDS - this.now);
-    const end = recording.end;
-    return html`<div class="recording-banner" data-no-zoom>
-      ${wait > 0
-        ? html`<span>Clip of ${length(end)} · ready in ${wait} s</span>`
-        : html`<span>Clip of ${length(end)} ready</span>
-            <button class="banner-button" @click=${() => void this.saveClip(recording.start, end)}>
-              <ha-icon icon="mdi:download"></ha-icon>Download
-            </button>`}
-      <button class="banner-button icon" aria-label="Close" @click=${() => (this.recording = undefined)}>
-        <ha-icon icon="mdi:close"></ha-icon>
-      </button>
-    </div>`;
-  }
-
-  private renderSavePanel() {
-    if (!this.savePanelOpen || !this.playback) return nothing;
-    const from = new Date(this.shownTime() * 1000).toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    return html`<div class="save-panel" data-no-zoom>
-      <span class="save-title">Save a clip from ${from}</span>
-      <div class="save-lengths">
-        ${SAVE_LENGTHS.map(
-          (length) =>
-            html`<button class="banner-button" @click=${() => this.saveFromPosition(length.seconds)}>${length.label}</button>`,
-        )}
-      </div>
+    const clip = this.clip;
+    if (clip.phase !== "recording") return nothing;
+    const left = stopsIn(clip, this.clipNow);
+    return html`<div class="recording-badge ${left !== undefined ? "warning" : ""}" role="status">
+      <span class="rec-dot"></span>REC ${lengthLabel(this.clipNow - clip.start)}${left !== undefined
+        ? html`<span>· stops in ${left} s, the longest clip</span>`
+        : nothing}
     </div>`;
   }
 
@@ -773,7 +722,7 @@ export class MainView extends LitElement {
       this.controlsVisible ||
       this.timelineOpen ||
       this.ptzOpen ||
-      this.savePanelOpen ||
+      this.clip.phase === "recording" ||
       this.talkUpdate.phase !== "idle" ||
       (!live && this.paused);
 
@@ -821,7 +770,7 @@ export class MainView extends LitElement {
             <slot name="actions"></slot>
           </div>
         </div>
-        ${this.renderRecording()} ${this.renderSavePanel()}
+        ${this.renderRecording()}
         ${message ? html`<div class="message">${message}</div>` : nothing}
         <camera-hub-talk-banner .talk=${this.talkUpdate}></camera-hub-talk-banner>
         ${live && this.ptzOpen && camera?.ptz
@@ -849,8 +798,7 @@ export class MainView extends LitElement {
             .ptz=${live && (camera?.ptz ?? false)}
             .ptzOpen=${this.ptzOpen}
             .pinned=${this.pinned}
-            .recording=${this.recording !== undefined && this.recording.end === undefined}
-            .saveOpen=${this.savePanelOpen}
+            .clip=${this.clipButton()}
           ></camera-hub-player-controls>
         </div>
       </div>
@@ -1002,61 +950,26 @@ export class MainView extends LitElement {
         cursor: pointer;
         --mdc-icon-size: 16px;
       }
-      .recording-banner,
-      .save-panel {
+      .recording-badge {
         position: absolute;
-        top: 60px;
-        left: 50%;
-        transform: translateX(-50%);
+        top: calc(var(--ch-inset-top, 14px) + 44px);
+        left: var(--ch-inset-left, 16px);
         z-index: 3;
         display: flex;
         align-items: center;
-        gap: 10px;
-        max-width: calc(100% - 24px);
-        padding: 6px 6px 6px 14px;
+        gap: 8px;
+        padding: 4px 12px;
         border-radius: 999px;
-        background: rgba(0, 0, 0, 0.7);
-        font-size: 14px;
-        font-weight: 600;
+        background: rgba(0, 0, 0, 0.6);
+        font-size: 13px;
+        font-weight: 700;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
-        -webkit-backdrop-filter: blur(8px);
-        backdrop-filter: blur(8px);
+        pointer-events: none;
       }
-      .save-panel {
-        flex-direction: column;
-        align-items: stretch;
-        padding: 12px;
-        border-radius: var(--ch-radius-tile);
-      }
-      .save-title {
-        padding: 0 4px;
-        color: var(--ch-text-secondary);
-      }
-      .save-lengths {
-        display: flex;
-        gap: 6px;
-      }
-      .banner-button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        min-height: 40px;
-        min-width: 40px;
-        padding: 0 14px;
-        border: 0;
-        border-radius: 999px;
-        background: var(--ch-surface-raised);
-        color: var(--ch-text);
-        font: inherit;
-        font-weight: 700;
-        cursor: pointer;
-        touch-action: manipulation;
-        --mdc-icon-size: 18px;
-      }
-      .banner-button.icon {
-        padding: 0;
+      .recording-badge.warning {
+        background: var(--ch-amber);
+        color: #000;
       }
       .rec-dot {
         width: 10px;

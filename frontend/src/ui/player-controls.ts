@@ -30,6 +30,8 @@ export type ControlAction =
         | "pin"
         | "snapshot"
         | "record"
+        | "stop-recording"
+        | "edit-clip"
         | "save-clip";
     }
   | { action: "seek"; seconds: number }
@@ -37,6 +39,14 @@ export type ControlAction =
   | { action: "rate"; rate: number };
 
 const RATES = [1, 2, 4];
+
+// The clip button of the live and playback bars: record (live) or save a
+// clip from the play position (playback); stop a running recording, with
+// its length; or open the clip that is not saved yet.
+export type ClipButton =
+  | { kind: "record" }
+  | { kind: "stop"; elapsed: string; warning: boolean }
+  | { kind: "edit" };
 
 // The Play button's work. A pause or a new source while the video starts
 // is not a failure.
@@ -65,8 +75,7 @@ export class PlayerControls extends LitElement {
     ptz: { attribute: false },
     ptzOpen: { attribute: false },
     pinned: { attribute: false },
-    recording: { attribute: false },
-    saveOpen: { attribute: false },
+    clip: { attribute: false },
     canSaveClip: { attribute: false },
     dragging: { state: true },
   };
@@ -93,10 +102,7 @@ export class PlayerControls extends LitElement {
   // The camera is pinned: the card returns to it when idle, and two or more
   // pinned cameras show together.
   declare pinned: boolean;
-  // A manual recording runs (live), or the panel to save a clip is open
-  // (playback).
-  declare recording: boolean;
-  declare saveOpen: boolean;
+  declare clip: ClipButton;
   // The view can save the recording as a file ("clip" mode only shows the
   // button when the clip modal handles it).
   declare canSaveClip: boolean;
@@ -115,8 +121,7 @@ export class PlayerControls extends LitElement {
     this.ptz = false;
     this.ptzOpen = false;
     this.pinned = false;
-    this.recording = false;
-    this.saveOpen = false;
+    this.clip = { kind: "record" };
     this.canSaveClip = true;
   }
 
@@ -127,6 +132,29 @@ export class PlayerControls extends LitElement {
       { action: "pin" },
       `pin ${this.pinned ? "on" : ""}`,
     );
+  }
+
+  private clipButton() {
+    const clip = this.clip;
+    if (clip.kind === "stop") {
+      return html`<button
+        class="control recording ${clip.warning ? "warning" : ""}"
+        aria-label=${`Stop recording, ${clip.elapsed}`}
+        title="Stop recording"
+        @click=${(event: Event) => {
+          event.stopPropagation();
+          this.send({ action: "stop-recording" });
+        }}
+      >
+        <ha-icon icon="mdi:stop"></ha-icon><span class="elapsed">${clip.elapsed}</span>
+      </button>`;
+    }
+    if (clip.kind === "edit") {
+      return this.button("mdi:content-cut", "Open the clip", { action: "edit-clip" }, "on");
+    }
+    return this.mode === "live"
+      ? this.button("mdi:record-rec", "Record a clip", { action: "record" }, "extra")
+      : this.button("mdi:content-cut", "Save a clip", { action: "edit-clip" });
   }
 
   private timelineButton() {
@@ -204,12 +232,7 @@ export class PlayerControls extends LitElement {
           : nothing}
         <span class="spacer"></span>
         ${this.button("mdi:camera-outline", "Save a picture", { action: "snapshot" }, "extra")}
-        ${this.button(
-          this.recording ? "mdi:stop" : "mdi:record-rec",
-          this.recording ? "Stop recording" : "Record a clip",
-          { action: "record" },
-          `extra ${this.recording ? "recording" : ""}`,
-        )}
+        ${this.clipButton()}
         ${this.pinButton()}
         ${this.timelineButton()}
       </div>
@@ -258,9 +281,11 @@ export class PlayerControls extends LitElement {
           ? this.button("mdi:volume-off", "Sound on", { action: "unmute" })
           : this.button("mdi:volume-high", "Sound off", { action: "mute" })}
         ${this.button("mdi:camera-outline", "Save a picture", { action: "snapshot" })}
-        ${this.canSaveClip
-          ? this.button("mdi:download", "Save the clip", { action: "save-clip" }, this.saveOpen ? "on" : "")
-          : nothing}
+        ${this.mode === "clip"
+          ? this.canSaveClip
+            ? this.button("mdi:download", "Save the clip", { action: "save-clip" })
+            : nothing
+          : this.clipButton()}
         ${this.mode === "playback" ? this.timelineButton() : nothing}
         ${this.mode === "playback" ? this.pinButton() : nothing}
         ${this.mode === "playback"
@@ -332,6 +357,13 @@ export class PlayerControls extends LitElement {
       .talk.active,
       .control.recording {
         background: var(--ch-red);
+      }
+      .control.recording.warning {
+        background: var(--ch-amber);
+        color: #000;
+      }
+      .elapsed {
+        font-variant-numeric: tabular-nums;
       }
       .rate {
         min-width: 56px;
