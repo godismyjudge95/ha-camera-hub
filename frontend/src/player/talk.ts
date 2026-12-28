@@ -2,9 +2,10 @@
 // backchannel.
 //
 // Talk uses its own WebRTC connection that only sends audio, so the video
-// keeps playing on its own connection. Between presses the connection stays
-// open with the microphone muted, so the next press starts at once; it closes
-// after IDLE_CLOSE_MS without a press.
+// keeps playing on its own connection. The microphone is open only while the
+// button is held. Between presses the connection stays open with no track, so
+// the next press starts at once; it closes after IDLE_CLOSE_MS without a
+// press, or when the page goes to the background.
 
 import { getIceServers } from "../api/ha";
 import type { HomeAssistant } from "../ha-types";
@@ -39,8 +40,9 @@ export function talkUnavailableReason(): string | undefined {
 export class Talk {
   private source?: StreamSource;
   private pc?: RTCPeerConnection;
+  private sender?: RTCRtpSender;
   private ws?: WebSocket;
-  private microphone?: MediaStream;
+  private microphone?: Promise<MediaStream>;
   private audio?: AudioContext;
   private meterFrame?: number;
   private closeTimer?: ReturnType<typeof setTimeout>;
@@ -59,15 +61,21 @@ export class Talk {
     if (this.source && this.source.stream !== source.stream) this.close();
     this.source = source;
     try {
+      const reason = talkUnavailableReason();
+      if (reason) throw new Error(reason);
+      this.microphone ??= navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      const microphone = this.microphone;
       if (!this.pc) {
         this.onUpdate({ phase: "connecting", level: 0 });
         this.connecting ??= this.connect(source);
-        await this.connecting;
       }
-      if (!this.pressed) return;
-      this.setMicrophone(true);
+      const [stream] = await Promise.all([microphone, this.connecting]);
+      if (!this.pressed || this.microphone !== microphone) return;
+      await this.sender?.replaceTrack(stream.getAudioTracks()[0] ?? null);
       this.onUpdate({ phase: "talking", level: 0 });
-      this.startMeter();
+      this.startMeter(stream);
     } catch (error) {
       this.close();
       const message = talkErrorMessage(error);
@@ -76,11 +84,11 @@ export class Talk {
     }
   }
 
-  // The button came up: mute, and keep the connection for the next press.
+  // The button came up: free the microphone, and keep the connection for
+  // the next press.
   release(): void {
     this.pressed = false;
-    this.setMicrophone(false);
-    this.stopMeter();
+    this.releaseMicrophone();
     if (this.pc) this.onUpdate({ phase: "idle", level: 0 });
     clearTimeout(this.closeTimer);
     this.closeTimer = setTimeout(() => this.close(), IDLE_CLOSE_MS);
@@ -88,37 +96,39 @@ export class Talk {
 
   close(): void {
     clearTimeout(this.closeTimer);
-    this.stopMeter();
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    window.removeEventListener("pagehide", this.onPageHide);
+    this.releaseMicrophone();
     this.pc?.close();
     this.ws?.close();
-    for (const track of this.microphone?.getTracks() ?? []) track.stop();
-    void this.audio?.close().catch(() => undefined);
     this.pc = undefined;
+    this.sender = undefined;
     this.ws = undefined;
-    this.microphone = undefined;
-    this.audio = undefined;
     this.connecting = undefined;
   }
 
+  // A page in the background must not keep the microphone, and its timers
+  // may never run, so talk ends at once.
+  private readonly onVisibilityChange = (): void => {
+    if (document.visibilityState === "hidden") this.onPageHide();
+  };
+
+  private readonly onPageHide = (): void => {
+    this.pressed = false;
+    this.close();
+    this.onUpdate({ phase: "idle", level: 0 });
+  };
+
   private async connect(source: StreamSource): Promise<void> {
-    const reason = talkUnavailableReason();
-    if (reason) throw new Error(reason);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
+    window.addEventListener("pagehide", this.onPageHide);
     const hass = this.getHass();
-    const [microphone, iceServers, ws] = await Promise.all([
-      navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      }),
-      getIceServers(hass, source.iceEntityId),
-      openSocket(hass, source),
-    ]);
-    this.microphone = microphone;
+    const [iceServers, ws] = await Promise.all([getIceServers(hass, source.iceEntityId), openSocket(hass, source)]);
     this.ws = ws;
     const pc = new RTCPeerConnection({ iceServers });
     this.pc = pc;
-    for (const track of microphone.getAudioTracks()) {
-      track.enabled = false;
-      pc.addTransceiver(track, { direction: "sendonly" });
-    }
+    // The microphone track goes on this sender while the button is held.
+    this.sender = pc.addTransceiver("audio", { direction: "sendonly" }).sender;
     await negotiate(ws, pc);
     await waitForConnection(pc, CONNECT_TIMEOUT_MS);
     pc.onconnectionstatechange = () => {
@@ -130,13 +140,22 @@ export class Talk {
     };
   }
 
-  private setMicrophone(on: boolean): void {
-    for (const track of this.microphone?.getAudioTracks() ?? []) track.enabled = on;
+  // Stops the microphone tracks, also when getUserMedia has not answered yet.
+  private releaseMicrophone(): void {
+    this.stopMeter();
+    const microphone = this.microphone;
+    this.microphone = undefined;
+    void this.sender?.replaceTrack(null).catch(() => undefined);
+    void microphone?.then(
+      (stream) => stream.getTracks().forEach((track) => track.stop()),
+      () => undefined,
+    );
+    void this.audio?.close().catch(() => undefined);
+    this.audio = undefined;
   }
 
-  private startMeter(): void {
-    const microphone = this.microphone;
-    if (!microphone || this.meterFrame !== undefined) return;
+  private startMeter(microphone: MediaStream): void {
+    if (this.meterFrame !== undefined) return;
     this.audio ??= new AudioContext();
     const analyser = this.audio.createAnalyser();
     analyser.fftSize = 512;
