@@ -28,6 +28,9 @@ DEFAULT_QUIET_WINDOW: Final = 180
 # A list of {"sub_label", "person"}: a recognised face and its person entity.
 CONF_FACES: Final = "faces"
 
+# The dashboard with the Camera Hub card, which a notification opens.
+CONF_DASHBOARD_PATH: Final = "dashboard_path"
+
 # The event every notification decision fires.
 EVENT_DECISION: Final = "camera_hub_decision"
 # The action id prefix of a notification's pause button.

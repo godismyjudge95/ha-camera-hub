@@ -1,5 +1,6 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 
+import { type AlertLink, parseAlertLink, snapshotPath, withoutAlertLink } from "./alert-link";
 import { ACTIVITY_EVENT, ActivityStore, type ActivityRequest, track } from "./activity";
 import {
   type ClipState,
@@ -48,6 +49,7 @@ import "./ui/doorbell-overlay";
 import type { ClipRequest, MainView, PlaybackPosition } from "./ui/main-view";
 import "./ui/main-view";
 import "./ui/pause-bar";
+import "./ui/snapshot-modal";
 import "./ui/tile-rail";
 import "./ui/vertical-timeline";
 import type { ClipEdgeMove, TimelineClip } from "./ui/vertical-timeline";
@@ -114,6 +116,7 @@ export class CameraHubCard extends LitElement {
     selected: { state: true },
     snapshotRefresh: { state: true },
     openClip: { state: true },
+    openSnapshot: { state: true },
     reviewsRevision: { state: true },
     shift: { state: true },
     phone: { state: true },
@@ -168,6 +171,8 @@ export class CameraHubCard extends LitElement {
   declare snapshotRefresh: number;
   // The alert playing in the clip player.
   declare openClip: Review | undefined;
+  // The alert whose snapshot shows, from a notification's link.
+  declare openSnapshot: AlertLink | undefined;
   // Changes when the alert list changes, so the card renders again.
   declare reviewsRevision: number;
   declare shift: [number, number];
@@ -237,6 +242,7 @@ export class CameraHubCard extends LitElement {
     this.addEventListener("grid-select", () => (this.gridOpen = true));
     this.addEventListener("clip-open", (event) => this.onClipOpen((event as CustomEvent<Review>).detail));
     this.addEventListener("clip-close", () => (this.openClip = undefined));
+    this.addEventListener("snapshot-close", () => (this.openSnapshot = undefined));
     this.addEventListener("cast-close", () => (this.castChoice = undefined));
     this.addEventListener("cast-choose", (event) => (this.castChoice = (event as CustomEvent<CastChoice>).detail));
     this.addEventListener("clip-prepare", (event) => this.prepareClip((event as CustomEvent<Review>).detail));
@@ -287,6 +293,7 @@ export class CameraHubCard extends LitElement {
       this.view.mode === "video" &&
       this.view.surface === "overlay" &&
       !this.openClip &&
+      !this.openSnapshot &&
       !this.pausesOpen &&
       !this.castChoice
     ) {
@@ -326,6 +333,7 @@ export class CameraHubCard extends LitElement {
     document.addEventListener("keydown", this.onKeyDown);
     document.addEventListener("fullscreenchange", this.onFullscreenChange);
     window.addEventListener("resize", this.onWindowResize);
+    window.addEventListener("location-changed", this.openAlertLink);
     this.screen = currentScreen();
     if (this.surface) this.resizeObserver.observe(this.surface);
     this.stopHeaderTracking = trackHeaderHeight(this);
@@ -343,6 +351,7 @@ export class CameraHubCard extends LitElement {
     document.removeEventListener("keydown", this.onKeyDown);
     document.removeEventListener("fullscreenchange", this.onFullscreenChange);
     window.removeEventListener("resize", this.onWindowResize);
+    window.removeEventListener("location-changed", this.openAlertLink);
     // A removed popover closes; without the attribute the card shows
     // again when it comes back.
     this.surface?.removeAttribute("popover");
@@ -402,6 +411,7 @@ export class CameraHubCard extends LitElement {
       }
       this.showHome();
       this.idle.setTimeout(config.return_after_seconds);
+      this.openAlertLink();
     } catch (error) {
       if (this.loadGeneration !== generation) return;
       const message = errorMessage(error);
@@ -423,14 +433,39 @@ export class CameraHubCard extends LitElement {
     if (review.end_time === null || (this.phone && camera)) {
       if (camera) this.selectCamera(camera.entity_id);
       if (review.end_time === null || !camera) return;
-      await this.updateComplete;
-      const main = this.renderRoot.querySelector<MainView>("camera-hub-main-view");
-      await main?.updateComplete;
-      main?.playRecording(review.start_time - 2);
+      await this.playInMainView(review.start_time - 2);
       return;
     }
     this.openClip = review;
   }
+
+  // Plays the selected camera's recording, once the main view shows it.
+  private async playInMainView(time: number): Promise<void> {
+    await this.updateComplete;
+    await this.mainView()?.updateComplete;
+    this.mainView()?.playRecording(time);
+  }
+
+  // Shows the alert of a notification's link. The page can load with the
+  // link, or Home Assistant can go to it while the card already shows. The
+  // clip plays in the main view: the link has no end time, and the alert can
+  // still be going on.
+  private readonly openAlertLink = (): void => {
+    if (this.receiver || this.load.state !== "ready") return;
+    const link = parseAlertLink(location.search);
+    if (!link) return;
+    history.replaceState(history.state, "", location.pathname + withoutAlertLink(location.search) + location.hash);
+    this.openClip = undefined;
+    this.openSnapshot = link.show === "snapshot" ? link : undefined;
+    const camera = this.cameraByFrigateName(link.camera);
+    if (!camera) {
+      log.warn(`The notification's camera is not in Camera Hub: ${link.camera}`);
+      return;
+    }
+    this.idle.restart();
+    this.selectCamera(camera.entity_id);
+    if (link.show === "clip") void this.playInMainView(link.time - 2);
+  };
 
   private mainView(): MainView | null {
     return this.renderRoot.querySelector<MainView>("camera-hub-main-view");
@@ -757,6 +792,12 @@ export class CameraHubCard extends LitElement {
             .instanceId=${cameras[0]?.instance_id ?? ""}
             .cameraName=${this.cameraByFrigateName(this.openClip.camera)?.name ?? this.openClip.camera}
           ></camera-hub-clip-modal>`
+        : nothing}
+      ${this.openSnapshot
+        ? html`<camera-hub-snapshot-modal
+            .src=${snapshotPath(this.openSnapshot.eventId)}
+            .cameraName=${this.cameraByFrigateName(this.openSnapshot.camera)?.name ?? this.openSnapshot.camera}
+          ></camera-hub-snapshot-modal>`
         : nothing}
       ${this.castChoice
         ? html`<camera-hub-cast-dialog

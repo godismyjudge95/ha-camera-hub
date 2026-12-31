@@ -10,9 +10,12 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.camera_hub.const import (
     CONF_CAMERAS,
+    CONF_DASHBOARD_PATH,
     CONF_DEFAULT_CAMERA,
+    CONF_DELIVERY,
     CONF_RETURN_AFTER,
     CONF_ZONES,
+    DELIVERY_LIVE,
     DOMAIN,
 )
 
@@ -130,3 +133,29 @@ async def test_options_flow_rejects_unclear_zones(
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {CONF_ZONES: error}
+
+
+@pytest.mark.parametrize(
+    ("entered", "stored"),
+    [({CONF_DASHBOARD_PATH: " /lovelace/cameras "}, "/lovelace/cameras"), ({}, None)],
+)
+async def test_options_flow_sets_and_clears_the_dashboard_path(
+    hass: HomeAssistant,
+    frigate_cameras: None,
+    hub_entry: MockConfigEntry,
+    entered: dict[str, str],
+    stored: str | None,
+) -> None:
+    hass.config_entries.async_update_entry(
+        hub_entry, options={**hub_entry.options, CONF_DASHBOARD_PATH: "/old/path"}
+    )
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "notifications"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_DELIVERY: DELIVERY_LIVE, **entered}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_DASHBOARD_PATH] == stored

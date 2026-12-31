@@ -57,11 +57,13 @@
         "data": {
           "delivery": "Delivery",
           "recipients": "Notify services",
+          "dashboard_path": "Camera Hub dashboard path",
           "quiet_window_seconds": "Quiet window",
           "faces": "Recognised faces"
         },
         "data_description": {
           "recipients": "For example mobile_app_my_phone.",
+          "dashboard_path": "The dashboard view with the Camera Hub card, for example /lovelace/cameras. A tap on a notification opens the alert there. Set it for Android phones: without it, the app shows a connection error over the clip.",
           "quiet_window_seconds": "A burst ends after this long without a new alert in the zone.",
           "faces": "No notification when every recognised face in an alert belongs to a person who is at home."
         }

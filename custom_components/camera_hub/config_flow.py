@@ -17,6 +17,7 @@ import voluptuous as vol
 from .const import (
     ALL_ZONES,
     CONF_CAMERAS,
+    CONF_DASHBOARD_PATH,
     CONF_DEFAULT_CAMERA,
     CONF_DELIVERY,
     CONF_DOORBELL,
@@ -142,6 +143,10 @@ def _notifications_schema(defaults: dict[str, Any], notify_services: list[str]) 
                     options=notify_services, multiple=True, custom_value=True
                 )
             ),
+            vol.Optional(
+                CONF_DASHBOARD_PATH,
+                description={"suggested_value": defaults.get(CONF_DASHBOARD_PATH)},
+            ): selector.TextSelector(),
             vol.Required(
                 CONF_QUIET_WINDOW, default=defaults.get(CONF_QUIET_WINDOW, DEFAULT_QUIET_WINDOW)
             ): vol.All(
@@ -284,7 +289,12 @@ class CameraHubOptionsFlow(OptionsFlow):
                 for face in user_input.get(CONF_FACES, [])
             ]
             return self.async_create_entry(
-                data={**self.config_entry.options, **user_input, CONF_FACES: faces}
+                data={
+                    **self.config_entry.options,
+                    **user_input,
+                    CONF_FACES: faces,
+                    CONF_DASHBOARD_PATH: user_input.get(CONF_DASHBOARD_PATH, "").strip() or None,
+                }
             )
 
         notify_services = sorted(self.hass.services.async_services_for_domain("notify"))

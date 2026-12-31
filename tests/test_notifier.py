@@ -15,6 +15,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.camera_hub.const import (
+    CONF_DASHBOARD_PATH,
     CONF_DELIVERY,
     CONF_FACES,
     CONF_RECIPIENTS,
@@ -77,6 +78,23 @@ async def test_live_delivery_sends_one_updating_notification_per_burst(
     assert first["data"]["alert_once"] is True
     assert first["data"]["clickAction"] == "/api/frigate/notifications/event-r1/porch/clip.mp4"
     assert first["data"]["actions"][2]["action"] == "CAMERA_HUB_PAUSE_backyard"
+
+
+async def test_the_links_open_the_alert_on_the_dashboard(
+    hass: HomeAssistant, mocked_mqtt: None, frigate_cameras: None, hub_entry: MockConfigEntry, phone
+) -> None:
+    hass.config_entries.async_update_entry(
+        hub_entry, options={**hub_entry.options, CONF_DASHBOARD_PATH: "/lovelace/cameras"}
+    )
+    await _setup(hass, hub_entry, DELIVERY_LIVE)
+
+    async_fire_mqtt_message(hass, "frigate/reviews", review("new", "r1"))
+    await hass.async_block_till_done()
+
+    data = phone[0].data["data"]
+    clip = "/lovelace/cameras?camera_hub_alert=event-r1&camera_hub_camera=porch"
+    assert data["clickAction"] == data["url"] == data["actions"][0]["uri"] == clip
+    assert data["actions"][1]["uri"] == f"{clip}&camera_hub_show=snapshot"
 
 
 async def test_shadow_delivery_only_reports_decisions(

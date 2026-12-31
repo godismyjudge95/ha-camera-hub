@@ -154,7 +154,7 @@ Open **Settings** > **Devices & services** > **Camera Hub** > **Configure**.
 |---|---|
 | **Cameras** | The cameras the card shows. The default camera. After how many seconds without a touch the main view shows the default camera again (0 turns this off). |
 | **Zones** | Groups of cameras that share notifications and pauses. Each zone has a name, its cameras, its priority cameras, and whether it sends notifications. |
-| **Notifications** | The delivery (off, shadow or live), the notify services that get the notifications, the quiet window, and the recognised faces. |
+| **Notifications** | The delivery (off, shadow or live), the notify services that get the notifications, the dashboard path, the quiet window, and the recognised faces. |
 | **Doorbell** | The doorbell camera, the doorbell button sensors, the person-at-the-door sensors, the person cooldown, and a wall tablet to wake. |
 
 ### Notifications
@@ -174,7 +174,10 @@ camera, for example a doorbell, keeps the notification over the zone's other
 cameras.
 
 Each notification has buttons to view the clip, to view the snapshot, and to
-pause the zone for 30 minutes.
+pause the zone for 30 minutes. Set **Camera Hub dashboard path** to the
+dashboard view with the card, for example `/lovelace/cameras`: the clip then
+plays in the card, and the snapshot shows over it. Without a path the buttons
+open Frigate's files, and the Android app shows a connection error over them.
 
 **Shadow delivery** decides as live delivery does, but sends nothing. It fires
 a `camera_hub_decision` event for each decision. Use it to compare Camera Hub

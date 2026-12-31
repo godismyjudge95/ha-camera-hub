@@ -14,6 +14,7 @@ from datetime import timedelta
 import json
 import logging
 from typing import Any
+from urllib.parse import urlencode
 
 from homeassistant.components import mqtt
 from homeassistant.const import STATE_HOME
@@ -21,6 +22,7 @@ from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_DASHBOARD_PATH,
     CONF_DELIVERY,
     CONF_FACES,
     CONF_QUIET_WINDOW,
@@ -72,6 +74,7 @@ class Notifier:
         self._pauses = pauses
         self._delivery = options.get(CONF_DELIVERY, DELIVERY_OFF)
         self._recipients: list[str] = list(options.get(CONF_RECIPIENTS, []))
+        self._dashboard_path: str | None = options.get(CONF_DASHBOARD_PATH)
         self._quiet_window = timedelta(seconds=options.get(CONF_QUIET_WINDOW, DEFAULT_QUIET_WINDOW))
         self._faces: dict[str, str] = {
             str(face["sub_label"]).strip().lower(): face["person"]
@@ -171,7 +174,7 @@ class Notifier:
 
     async def _async_send(self, decision: Notify, camera_name: str) -> None:
         event = decision.event_id
-        clip = f"/api/frigate/notifications/{event}/{decision.camera}/clip.mp4"
+        clip, snapshot = self._links(decision)
         data = {
             "title": f"Person · {camera_name}",
             "message": f"A person was seen by the {camera_name} camera.",
@@ -192,7 +195,7 @@ class Notifier:
                     {
                         "action": "URI",
                         "title": "View snapshot",
-                        "uri": f"/api/frigate/notifications/{event}/snapshot.jpg",
+                        "uri": snapshot,
                     },
                     {
                         "action": f"{PAUSE_ACTION_PREFIX}{decision.zone_id}",
@@ -207,6 +210,22 @@ class Notifier:
                 await self._hass.services.async_call("notify", recipient, data, blocking=True)
             except Exception:
                 _LOGGER.exception("Could not send the notification to notify.%s", recipient)
+
+    def _links(self, decision: Notify) -> tuple[str, str]:
+        """Return the links to the clip and to the snapshot.
+
+        They open the card, which reads the query (alert-link.ts). Without a
+        dashboard path they are Frigate's files, which the Android app can
+        only show under a connection error.
+        """
+        if not self._dashboard_path:
+            files = f"/api/frigate/notifications/{decision.event_id}"
+            return f"{files}/{decision.camera}/clip.mp4", f"{files}/snapshot.jpg"
+        query = urlencode(
+            {"camera_hub_alert": decision.event_id, "camera_hub_camera": decision.camera}
+        )
+        clip = f"{self._dashboard_path}?{query}"
+        return clip, f"{clip}&camera_hub_show=snapshot"
 
     @callback
     def _on_action(self, event: Event) -> None:
